@@ -1180,7 +1180,15 @@ namespace HisQuickHistory
 
         public static bool ActivateHisTabExact(IntPtr tabNavHwnd, string exactTabName, bool allowSubstringFallback)
         {
+            return ActivateHisTabExact(tabNavHwnd, exactTabName, allowSubstringFallback, true);
+        }
+
+        public static bool ActivateHisTabExact(IntPtr tabNavHwnd, string exactTabName, bool allowSubstringFallback, bool allowPhysicalMouseFallback)
+        {
             if (tabNavHwnd == IntPtr.Zero || !IsWindow(tabNavHwnd) || string.IsNullOrEmpty(exactTabName))
+                return false;
+
+            if (!IsWindowResponsive(tabNavHwnd, 150))
                 return false;
 
             List<HisTabItem> tabs = GetHisTabs(tabNavHwnd);
@@ -1233,7 +1241,7 @@ namespace HisQuickHistory
                 }
             }
 
-            if (target.Rect.Width > 0 && target.Rect.Height > 0)
+            if (allowPhysicalMouseFallback && target.Rect.Width > 0 && target.Rect.Height > 0)
             {
                 int sx = target.Rect.Left + target.Rect.Width / 2;
                 int sy = target.Rect.Top + target.Rect.Height / 2;

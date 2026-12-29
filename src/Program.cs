@@ -1221,6 +1221,57 @@ namespace HisHotkey
                 report.AppendLine((swapOk ? "[PASS]" : "[FAIL]") + " 6c. Safe staged PE/SHA-256 verification & atomic swap");
                 if (!swapOk) allPassed = false;
 
+                // 7. Workflow optimization tests (1-shot date, auto status, config)
+                report.AppendLine("=== 7. WORKFLOW OPTIMIZATION TESTS ===");
+                DateTime t1, t2, t3;
+                bool hs1, hs2, hs3;
+                bool os1 = HisAutomationEngine.ComputeOneShotApprovalTarget("29/12/2026 07:40:00", "29/12/2026 07:46:25", "29/12/2026 07:29:04", false, out t1, out hs1)
+                           && t1.Hour == 7 && t1.Minute == 47 && t1.Second == 25 && hs1;
+                bool os2 = !HisAutomationEngine.ComputeOneShotApprovalTarget("29/12/2026 07:49:44", "29/12/2026 07:46:25", "29/12/2026 07:29:04", false, out t2, out hs2);
+                bool os3 = HisAutomationEngine.ComputeOneShotApprovalTarget("29/12/2026 07:40:00", "29/12/2026 07:46:25", "29/12/2026 07:29:04", true, out t3, out hs3)
+                           && t3.Hour == 7 && t3.Minute == 47 && t3.Second == 25;
+                bool test7aOk = os1 && os2 && os3;
+                report.AppendLine((test7aOk ? "[PASS]" : "[FAIL]") + " 7a. 1-shot approval date alignment (jump=" + os1 + " skipValid=" + os2 + " forceJump=" + os3 + ")");
+                if (!test7aOk) allPassed = false;
+
+                bool test7bOk =
+                    !HisAutomationEngine.ShouldAutoMarkSuspected("CHƯA PHÁT HIỆN BẤT THƯỜNG TRÊN X QUANG NGỰC THẲNG", "Bình thường") &&
+                    !HisAutomationEngine.ShouldAutoMarkSuspected("Chưa ghi nhận bất thường ổ bụng", "Bình thường") &&
+                    !HisAutomationEngine.ShouldAutoMarkSuspected("Trong giới hạn bình thường", "Bình thường") &&
+                    HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "Bình thường") &&
+                    !HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "Bệnh lý") &&
+                    !HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "Nghi ngờ") &&
+                    HisAutomationEngine.ShouldAutoMarkSuspected("Hình ảnh không bình thường vùng hạ sườn phải", "Bình thường") &&
+                    !HisAutomationEngine.ShouldAutoMarkSuspected("", "Bình thường");
+                report.AppendLine((test7bOk ? "[PASS]" : "[FAIL]") + " 7b. Auto 'Nghi ngờ' conclusion classifier");
+                if (!test7bOk) allPassed = false;
+
+                bool test7cOk = false;
+                using (Form dForm = new Form())
+                {
+                    dForm.Text = "MockDateOneShot";
+                    dForm.StartPosition = FormStartPosition.Manual;
+                    dForm.Location = new System.Drawing.Point(-2000, -2000);
+                    dForm.Size = new System.Drawing.Size(320, 120);
+                    MaskedTextBox mDate = new MaskedTextBox("00/00/0000 00:00:00");
+                    mDate.Text = "29/12/2026 07:40:00";
+                    mDate.Location = new System.Drawing.Point(10, 10);
+                    mDate.Size = new System.Drawing.Size(180, 26);
+                    dForm.Controls.Add(mDate);
+                    dForm.Show();
+                    Application.DoEvents();
+                    string ov, nv;
+                    bool setOk = Win32Interop.TrySetApprovalDateTime(mDate.Handle, new DateTime(2026, 12, 29, 7, 47, 25), true, IntPtr.Zero, out ov, out nv);
+                    Application.DoEvents();
+                    test7cOk = setOk && mDate.Text == "29/12/2026 07:47:25";
+                    dForm.Close();
+                }
+                AppConfig wfCfg = new AppConfig();
+                bool wfDefOk = wfCfg.AutoReturnToListEnabled && wfCfg.AutoAbnormalStatusEnabled;
+                test7cOk = test7cOk && wfDefOk;
+                report.AppendLine((test7cOk ? "[PASS]" : "[FAIL]") + " 7c. Mock MaskedTextBox 1-shot jump (+7m) & AppConfig defaults");
+                if (!test7cOk) allPassed = false;
+
                 try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
             }
             catch (Exception ex)

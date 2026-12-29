@@ -41,24 +41,31 @@ namespace HisHotkey
         private Panel _pnlContent;
         private Panel _card1;
         private Panel _cardSaveAssist;
+        private Panel _cardAutoStatus;
         private Panel _cardDevice;
         private Panel _cardSystem;
         private Label _lblConnection;
         private Label _lblMasterBadge;
         private ToggleSwitch _tglMaster;
         private ToggleSwitch _tglHotkey;
+        private ToggleSwitch _tglAutoReturnList;
         private Button _btnModeFast;
         private Button _btnModeClassic;
         private HotkeyBox _hkSignPrint;
         private HotkeyBox _hkSignOnly;
         private HotkeyBox _hkSignKeepPopup;
         private ToggleSwitch _tglSaveAssist;
+        private ToggleSwitch _tglAutoAbnormalStatus;
         private ToggleSwitch _tglDevice;
         private ComboBox _cboDevices;
         private Button _btnRefreshDevices;
         private ToggleSwitch _tglStartup;
         private Label _lblUpdateStatus;
         private Button _btnCheckUpdate;
+        private Font _fontUpdateRegular;
+        private Font _fontUpdateBold;
+        private Font _fontTrayUpdateRegular;
+        private Font _fontTrayUpdateBold;
         private ListBox _lstLog;
         private Label _lblSaveStatus;
         private Button _btnSave;
@@ -69,6 +76,8 @@ namespace HisHotkey
         private ToolStripMenuItem _miHotkey;
         private ToolStripMenuItem _miFastMode;
         private ToolStripMenuItem _miSaveAssist;
+        private ToolStripMenuItem _miAutoReturnList;
+        private ToolStripMenuItem _miAutoAbnormalStatus;
         private ToolStripMenuItem _miDevice;
         private ToolStripMenuItem _miHistoryMenu;
         private ToolStripMenuItem _miHistoryAlwaysOpen;
@@ -332,6 +341,9 @@ namespace HisHotkey
 
             _btnCheckUpdate = CreateSecondaryButton("Kiểm tra cập nhật", pnlUpdateBar.Width - S(162), S(6), S(146), S(28));
             _btnCheckUpdate.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _fontUpdateRegular = new Font("Segoe UI", 8.75F, FontStyle.Regular);
+            _fontUpdateBold = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            _btnCheckUpdate.Font = _fontUpdateRegular;
             _btnCheckUpdate.Click += delegate { OnUpdateActionClicked(false); };
             pnlUpdateBar.Controls.Add(_btnCheckUpdate);
 
@@ -390,12 +402,12 @@ namespace HisHotkey
             _pnlContent.Dock = DockStyle.Fill;
             _pnlContent.AutoScroll = true;
             _pnlContent.BackColor = Color.FromArgb(241, 245, 249);
-            _pnlContent.AutoScrollMinSize = new Size(0, S(668));
+            _pnlContent.AutoScrollMinSize = new Size(0, S(784));
             _tabPageHotkey.Controls.Add(_pnlContent);
             _pnlContent.BringToFront();
 
             // Card 1: Hotkey
-            _card1 = CreateCard(S(16), S(14), S(532), S(258));
+            _card1 = CreateCard(S(16), S(14), S(532), S(288));
             _pnlContent.Controls.Add(_card1);
 
             Label lblC1Title = new Label();
@@ -562,8 +574,30 @@ namespace HisHotkey
             lblHk3Note.Location = new Point(S(18), S(232));
             _card1.Controls.Add(lblHk3Note);
 
+            Label lblAutoRet = new Label();
+            lblAutoRet.Text = "Tự quay về Danh sách sau khi ký (không đóng ca vừa làm)";
+            lblAutoRet.Font = new Font("Segoe UI", 9.0F, FontStyle.Bold);
+            lblAutoRet.ForeColor = Color.FromArgb(30, 41, 59);
+            lblAutoRet.AutoSize = true;
+            lblAutoRet.Location = new Point(S(18), S(257));
+            _card1.Controls.Add(lblAutoRet);
+
+            _tglAutoReturnList = new ToggleSwitch();
+            _tglAutoReturnList.Size = new Size(S(48), S(24));
+            _tglAutoReturnList.Location = new Point(S(468), S(254));
+            _tglAutoReturnList.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _tglAutoReturnList.CheckedChanged += delegate
+            {
+                if (_updatingUi) return;
+                _config.AutoReturnToListEnabled = _tglAutoReturnList.Checked;
+                _config.Save();
+                UpdateTrayChecks();
+                AppendLog("Tự quay về Danh sách sau khi ký: " + (_config.AutoReturnToListEnabled ? "BẬT" : "TẮT"));
+            };
+            _card1.Controls.Add(_tglAutoReturnList);
+
             // Card 2: Save Assist (Ctrl + S)
-            _cardSaveAssist = CreateCard(S(16), S(284), S(532), S(70));
+            _cardSaveAssist = CreateCard(S(16), S(314), S(532), S(70));
             _pnlContent.Controls.Add(_cardSaveAssist);
 
             Label lblSaTitle = new Label();
@@ -589,19 +623,53 @@ namespace HisHotkey
             _cardSaveAssist.Controls.Add(_tglSaveAssist);
 
             Label lblSaSub = new Label();
-            lblSaSub.Text = "Khi nhấn Ctrl + S trên HIS gặp lỗi thời gian duyệt → tự tăng +1 phút và Lưu lại.";
+            lblSaSub.Text = "Khi nhấn Ctrl + S trên HIS gặp lỗi thời gian duyệt → tự cân chỉnh 1 bước và Lưu lại.";
             lblSaSub.ForeColor = Color.FromArgb(100, 116, 139);
             lblSaSub.Font = new Font("Segoe UI", 8.5F, FontStyle.Regular);
             lblSaSub.AutoSize = true;
             lblSaSub.Location = new Point(S(16), S(39));
             _cardSaveAssist.Controls.Add(lblSaSub);
 
-            // Card 3: Default device
-            _cardDevice = CreateCard(S(16), S(366), S(532), S(132));
+            // Card 3: Auto-mark 'Nghi ngờ' from conclusion
+            _cardAutoStatus = CreateCard(S(16), S(396), S(532), S(74));
+            _pnlContent.Controls.Add(_cardAutoStatus);
+
+            Label lblAsTitle = new Label();
+            lblAsTitle.Text = "3. Tự động chọn 'Nghi ngờ' theo Kết luận";
+            lblAsTitle.Font = new Font("Segoe UI", 10.5F, FontStyle.Bold);
+            lblAsTitle.ForeColor = Color.FromArgb(15, 23, 42);
+            lblAsTitle.AutoSize = true;
+            lblAsTitle.Location = new Point(S(16), S(14));
+            _cardAutoStatus.Controls.Add(lblAsTitle);
+
+            _tglAutoAbnormalStatus = new ToggleSwitch();
+            _tglAutoAbnormalStatus.Size = new Size(S(48), S(24));
+            _tglAutoAbnormalStatus.Location = new Point(S(468), S(12));
+            _tglAutoAbnormalStatus.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _tglAutoAbnormalStatus.CheckedChanged += delegate
+            {
+                if (_updatingUi) return;
+                _config.AutoAbnormalStatusEnabled = _tglAutoAbnormalStatus.Checked;
+                _config.Save();
+                UpdateTrayChecks();
+                AppendLog("Chức năng 3 (Tự chọn Nghi ngờ theo Kết luận): " + (_config.AutoAbnormalStatusEnabled ? "BẬT" : "TẮT"));
+            };
+            _cardAutoStatus.Controls.Add(_tglAutoAbnormalStatus);
+
+            Label lblAsSub = new Label();
+            lblAsSub.Text = "Nếu Kết luận không có 'bình thường' / 'chưa ghi nhận bất thường' → tự chuyển Nghi ngờ.";
+            lblAsSub.ForeColor = Color.FromArgb(100, 116, 139);
+            lblAsSub.Font = new Font("Segoe UI", 8.5F, FontStyle.Regular);
+            lblAsSub.AutoSize = true;
+            lblAsSub.Location = new Point(S(16), S(40));
+            _cardAutoStatus.Controls.Add(lblAsSub);
+
+            // Card 4: Default device (Ultrasound)
+            _cardDevice = CreateCard(S(16), S(482), S(532), S(132));
             _pnlContent.Controls.Add(_cardDevice);
 
             Label lblC2Title = new Label();
-            lblC2Title.Text = "3. Thiết lập mặc định Thiết bị";
+            lblC2Title.Text = "4. Thiết lập mặc định Thiết bị (Siêu âm)";
             lblC2Title.Font = new Font("Segoe UI", 10.5F, FontStyle.Bold);
             lblC2Title.ForeColor = Color.FromArgb(15, 23, 42);
             lblC2Title.AutoSize = true;
@@ -685,8 +753,8 @@ namespace HisHotkey
             lblC2Note.Location = new Point(S(18), S(105));
             _cardDevice.Controls.Add(lblC2Note);
 
-            // Card 4: System & Log
-            _cardSystem = CreateCard(S(16), S(510), S(532), S(144));
+            // Card 5: System & Log
+            _cardSystem = CreateCard(S(16), S(626), S(532), S(144));
             _pnlContent.Controls.Add(_cardSystem);
 
             Label lblStartup = new Label();
@@ -803,7 +871,7 @@ namespace HisHotkey
         private void LayoutCards()
         {
             if (_pnlContent == null || _pnlContent.IsDisposed ||
-                _card1 == null || _cardSaveAssist == null ||
+                _card1 == null || _cardSaveAssist == null || _cardAutoStatus == null ||
                 _cardDevice == null || _cardSystem == null)
             {
                 return;
@@ -814,15 +882,16 @@ namespace HisHotkey
             int cardW = Math.Max(S(488), availW - margin * 2);
             int scrollX = _pnlContent.AutoScrollPosition.X;
             int scrollY = _pnlContent.AutoScrollPosition.Y;
-            int cardSystemH = Math.Max(S(144), _pnlContent.ClientSize.Height - S(510) - S(14));
+            int cardSystemH = Math.Max(S(144), _pnlContent.ClientSize.Height - S(626) - S(14));
 
             _pnlContent.SuspendLayout();
             try
             {
-                _card1.SetBounds(margin + scrollX, S(14) + scrollY, cardW, S(258));
-                _cardSaveAssist.SetBounds(margin + scrollX, S(284) + scrollY, cardW, S(70));
-                _cardDevice.SetBounds(margin + scrollX, S(366) + scrollY, cardW, S(132));
-                _cardSystem.SetBounds(margin + scrollX, S(510) + scrollY, cardW, cardSystemH);
+                _card1.SetBounds(margin + scrollX, S(14) + scrollY, cardW, S(288));
+                _cardSaveAssist.SetBounds(margin + scrollX, S(314) + scrollY, cardW, S(70));
+                _cardAutoStatus.SetBounds(margin + scrollX, S(396) + scrollY, cardW, S(74));
+                _cardDevice.SetBounds(margin + scrollX, S(482) + scrollY, cardW, S(132));
+                _cardSystem.SetBounds(margin + scrollX, S(626) + scrollY, cardW, cardSystemH);
 
                 if (_btnModeFast != null && _btnModeClassic != null)
                 {
@@ -853,6 +922,8 @@ namespace HisHotkey
             _config.HotkeySignKeepPopupModifiers = (int)_hkSignKeepPopup.HotkeyModifiers;
             _config.HotkeySignKeepPopupKey = (int)_hkSignKeepPopup.HotkeyKey;
             _config.SaveAssistEnabled = _tglSaveAssist.Checked;
+            _config.AutoReturnToListEnabled = _tglAutoReturnList.Checked;
+            _config.AutoAbnormalStatusEnabled = _tglAutoAbnormalStatus.Checked;
             _config.DefaultDeviceEnabled = _tglDevice.Checked;
 
             string sel = _cboDevices.SelectedItem != null ? _cboDevices.SelectedItem.ToString() : "";
@@ -929,6 +1000,17 @@ namespace HisHotkey
             };
             menu.Items.Add(_miFastMode);
 
+            _miAutoReturnList = new ToolStripMenuItem("Tự quay về Danh sách sau khi ký");
+            _miAutoReturnList.Click += delegate
+            {
+                _config.AutoReturnToListEnabled = !_config.AutoReturnToListEnabled;
+                _config.Save();
+                SyncUiFromConfig();
+                UpdateTrayChecks();
+                AppendLog("[Tray] Tự quay về Danh sách: " + (_config.AutoReturnToListEnabled ? "BẬT" : "TẮT"));
+            };
+            menu.Items.Add(_miAutoReturnList);
+
             _miSaveAssist = new ToolStripMenuItem("Chức năng 2: Hỗ trợ Save (Ctrl + S)");
             _miSaveAssist.Click += delegate
             {
@@ -940,7 +1022,18 @@ namespace HisHotkey
             };
             menu.Items.Add(_miSaveAssist);
 
-            _miDevice = new ToolStripMenuItem("Chức năng 3: Thiết bị mặc định");
+            _miAutoAbnormalStatus = new ToolStripMenuItem("Chức năng 3: Tự chọn Nghi ngờ theo Kết luận");
+            _miAutoAbnormalStatus.Click += delegate
+            {
+                _config.AutoAbnormalStatusEnabled = !_config.AutoAbnormalStatusEnabled;
+                _config.Save();
+                SyncUiFromConfig();
+                UpdateTrayChecks();
+                AppendLog("[Tray] Tự chọn Nghi ngờ: " + (_config.AutoAbnormalStatusEnabled ? "BẬT" : "TẮT"));
+            };
+            menu.Items.Add(_miAutoAbnormalStatus);
+
+            _miDevice = new ToolStripMenuItem("Chức năng 4: Thiết bị mặc định (Siêu âm)");
             _miDevice.Click += delegate
             {
                 _config.DefaultDeviceEnabled = !_config.DefaultDeviceEnabled;
@@ -976,6 +1069,8 @@ namespace HisHotkey
             menu.Items.Add(_miHistoryMenu);
 
             _miCheckUpdate = new ToolStripMenuItem("Kiểm tra cập nhật (v" + AutoUpdateManager.CurrentVersionString + ")");
+            _fontTrayUpdateRegular = new Font(_miCheckUpdate.Font, FontStyle.Regular);
+            _fontTrayUpdateBold = new Font(_miCheckUpdate.Font, FontStyle.Bold);
             _miCheckUpdate.Click += delegate { OnUpdateActionClicked(true); };
             menu.Items.Add(_miCheckUpdate);
 
@@ -999,6 +1094,11 @@ namespace HisHotkey
                 _isExiting = true;
                 _pollRunning = false;
                 try { _pollStopEvent.Set(); } catch { }
+                if (_pollThread != null && _pollThread != Thread.CurrentThread)
+                {
+                    try { _pollThread.Join(300); } catch { }
+                }
+                if (_updater != null) _updater.Stop();
                 if (_quickHistory != null) _quickHistory.Dispose();
                 WindowCloakManager.UninstallHook();
                 Win32Interop.CleanupRemoteBuffers();
@@ -1023,6 +1123,8 @@ namespace HisHotkey
                 _hkSignOnly.SetHotkey((Keys)_config.HotkeySignOnlyModifiers, (Keys)_config.HotkeySignOnlyKey, false);
                 _hkSignKeepPopup.SetHotkey((Keys)_config.HotkeySignKeepPopupModifiers, (Keys)_config.HotkeySignKeepPopupKey, false);
                 _tglSaveAssist.Checked = _config.SaveAssistEnabled;
+                _tglAutoReturnList.Checked = _config.AutoReturnToListEnabled;
+                _tglAutoAbnormalStatus.Checked = _config.AutoAbnormalStatusEnabled;
                 _tglDevice.Checked = _config.DefaultDeviceEnabled;
                 _tglStartup.Checked = _config.RunAtStartup;
                 UpdateModeButtonsUi();
@@ -1071,6 +1173,8 @@ namespace HisHotkey
             if (_miHotkey != null) _miHotkey.Checked = _config.HotkeyEnabled;
             if (_miFastMode != null) _miFastMode.Checked = _config.FastMode;
             if (_miSaveAssist != null) _miSaveAssist.Checked = _config.SaveAssistEnabled;
+            if (_miAutoReturnList != null) _miAutoReturnList.Checked = _config.AutoReturnToListEnabled;
+            if (_miAutoAbnormalStatus != null) _miAutoAbnormalStatus.Checked = _config.AutoAbnormalStatusEnabled;
             if (_miDevice != null) _miDevice.Checked = _config.DefaultDeviceEnabled;
             if (_miStartup != null) _miStartup.Checked = _config.RunAtStartup;
 
@@ -1166,11 +1270,20 @@ namespace HisHotkey
 
         private void RequestRestartToApplyUpdate(bool relaunchMinimized)
         {
+            if (_engine != null && _engine.IsAnyWorkflowRunning())
+            {
+                AppendLog("Đang chạy thao tác Duyệt/Ký số — vui lòng đợi xong rồi bấm Cập nhật ngay.");
+                return;
+            }
             AutoUpdateManager.RestartRequestedForUpdate = true;
             AutoUpdateManager.RestartArgs = relaunchMinimized ? new string[] { "--minimized" } : null;
             _isExiting = true;
             _pollRunning = false;
             try { _pollStopEvent.Set(); } catch { }
+            if (_pollThread != null && _pollThread != Thread.CurrentThread)
+            {
+                try { _pollThread.Join(300); } catch { }
+            }
             if (_updater != null) _updater.Stop();
             if (_quickHistory != null) _quickHistory.Dispose();
             WindowCloakManager.UninstallHook();
@@ -1199,12 +1312,12 @@ namespace HisHotkey
                     _btnCheckUpdate.BackColor = Color.FromArgb(16, 185, 129);
                     _btnCheckUpdate.ForeColor = Color.White;
                     _btnCheckUpdate.FlatAppearance.BorderColor = Color.FromArgb(16, 185, 129);
-                    _btnCheckUpdate.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+                    if (_fontUpdateBold != null) _btnCheckUpdate.Font = _fontUpdateBold;
                 }
                 if (_miCheckUpdate != null)
                 {
                     _miCheckUpdate.Text = "● Cập nhật ngay (v" + staged.version + ")";
-                    _miCheckUpdate.Font = new Font(_miCheckUpdate.Font, FontStyle.Bold);
+                    if (_fontTrayUpdateBold != null) _miCheckUpdate.Font = _fontTrayUpdateBold;
                 }
             }
             else
@@ -1216,11 +1329,12 @@ namespace HisHotkey
                     _btnCheckUpdate.BackColor = Color.FromArgb(248, 250, 252);
                     _btnCheckUpdate.ForeColor = Color.FromArgb(30, 41, 59);
                     _btnCheckUpdate.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-                    _btnCheckUpdate.Font = new Font("Segoe UI", 8.75F, FontStyle.Regular);
+                    if (_fontUpdateRegular != null) _btnCheckUpdate.Font = _fontUpdateRegular;
                 }
                 if (_miCheckUpdate != null)
                 {
                     _miCheckUpdate.Text = "Kiểm tra cập nhật (v" + AutoUpdateManager.CurrentVersionString + ")";
+                    if (_fontTrayUpdateRegular != null) _miCheckUpdate.Font = _fontTrayUpdateRegular;
                 }
             }
         }
@@ -1415,6 +1529,10 @@ namespace HisHotkey
                     _trayIcon.Dispose();
                 }
                 if (_trayMenu != null) _trayMenu.Dispose();
+                if (_fontUpdateRegular != null) { try { _fontUpdateRegular.Dispose(); } catch { } }
+                if (_fontUpdateBold != null) { try { _fontUpdateBold.Dispose(); } catch { } }
+                if (_fontTrayUpdateRegular != null) { try { _fontTrayUpdateRegular.Dispose(); } catch { } }
+                if (_fontTrayUpdateBold != null) { try { _fontTrayUpdateBold.Dispose(); } catch { } }
                 Icon oldFormIcon = Icon;
                 if (oldFormIcon != null)
                 {

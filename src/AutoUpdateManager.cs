@@ -43,7 +43,7 @@ namespace HisHotkey
     {
         private const int InitialCheckDelayMs = 12000;
         private const int PeriodicCheckIntervalMs = 4 * 60 * 60 * 1000;
-        private const int ManifestTimeoutMs = 15000;
+        private const int ManifestTimeoutMs = 8000;
         private const int DownloadTimeoutMs = 60000;
         private const long MinExeSizeBytes = 4096;
         private const long MaxExeSizeBytes = 50L * 1024L * 1024L;
@@ -637,18 +637,27 @@ namespace HisHotkey
 
             UpdateManifest manifest = null;
             string fetchErr = "";
+            bool isHttp404 = false;
 
             try
             {
                 string json = DownloadStringWithTimeout(manifestUrl, ManifestTimeoutMs);
                 manifest = ParseManifestJson(json);
             }
+            catch (WebException wex)
+            {
+                fetchErr = wex.Message;
+                HttpWebResponse httpResp = wex.Response as HttpWebResponse;
+                if (httpResp != null && httpResp.StatusCode == HttpStatusCode.NotFound)
+                    isHttp404 = true;
+            }
             catch (Exception ex)
             {
                 fetchErr = ex.Message;
             }
 
-            if (manifest == null && manifestUrl.IndexOf("github.com/bscongluanbui/HisHotkey", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (manifest == null && (isHttp404 || string.IsNullOrEmpty(fetchErr)) &&
+                manifestUrl.IndexOf("github.com/bscongluanbui/HisHotkey", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 try
                 {
@@ -741,7 +750,7 @@ namespace HisHotkey
             try
             {
                 if (File.Exists(partPath)) File.Delete(partPath);
-                DownloadFileWithTimeout(manifest.downloadUrl, partPath, DownloadTimeoutMs);
+                DownloadFileWithTimeout(manifest.downloadUrl, partPath, DownloadTimeoutMs, delegate { return _disposed; });
 
                 if (!VerifyStagedFile(partPath, manifest.sha256))
                 {
@@ -846,7 +855,7 @@ namespace HisHotkey
             }
         }
 
-        private static void DownloadFileWithTimeout(string url, string destinationPath, int timeoutMs)
+        private static void DownloadFileWithTimeout(string url, string destinationPath, int timeoutMs, Func<bool> isCancelled)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
@@ -864,6 +873,8 @@ namespace HisHotkey
                 long total = 0;
                 while ((read = src.Read(buf, 0, buf.Length)) > 0)
                 {
+                    if (isCancelled != null && isCancelled())
+                        throw new OperationCanceledException("Updater disposed.");
                     total += read;
                     if (total > MaxExeSizeBytes)
                         throw new InvalidOperationException("Kích thước tệp cập nhật vượt quá giới hạn cho phép.");

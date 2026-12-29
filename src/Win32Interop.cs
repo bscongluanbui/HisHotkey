@@ -57,6 +57,7 @@ namespace HisHotkey
         public const uint WM_CLEAR = 0x0303;
         public const uint WM_LBUTTONDOWN = 0x0201;
         public const uint WM_LBUTTONUP = 0x0202;
+        public const uint BM_GETCHECK = 0x00F0;
         public const uint BM_CLICK = 0x00F5;
         public const uint EM_SETSEL = 0x00B1;
         public const uint CB_GETCOUNT = 0x0146;
@@ -1118,15 +1119,47 @@ namespace HisHotkey
             return ok;
         }
 
-        public static bool TryIncrementApprovalMinute(IntPtr dateEntryHwnd, IntPtr focusAfterHwnd, out string oldVal, out string newVal)
+        public static bool GetWindowGuiFocusAndMenuState(IntPtr rootHwnd, out IntPtr focusedHwnd, out bool inMenuOrCapture)
         {
-            oldVal = "";
-            newVal = "";
-            if (dateEntryHwnd == IntPtr.Zero || !IsWindow(dateEntryHwnd))
+            focusedHwnd = IntPtr.Zero;
+            inMenuOrCapture = false;
+            if (rootHwnd == IntPtr.Zero || !IsWindow(rootHwnd))
                 return false;
 
-            oldVal = (GetWindowTextFast(dateEntryHwnd) ?? "").Trim();
-            DateTime dt;
+            uint pid;
+            uint tid = GetWindowThreadProcessId(rootHwnd, out pid);
+            if (tid == 0)
+                return false;
+
+            GUITHREADINFO gti = new GUITHREADINFO();
+            gti.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+            if (!GetGUIThreadInfo(tid, ref gti))
+                return false;
+
+            focusedHwnd = gti.hwndFocus;
+            inMenuOrCapture = ((gti.flags & GUI_INMENUMODE) != 0 ||
+                               gti.hwndCapture != IntPtr.Zero ||
+                               gti.hwndMenuOwner != IntPtr.Zero);
+            return true;
+        }
+
+        public static bool IsButtonChecked(IntPtr btnHwnd)
+        {
+            if (btnHwnd == IntPtr.Zero || !IsWindow(btnHwnd))
+                return false;
+            IntPtr res;
+            IntPtr ok = SendMessageTimeout(btnHwnd, BM_GETCHECK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 40, out res);
+            return ok != IntPtr.Zero && res.ToInt64() == 1;
+        }
+
+        public static bool TryParseHisDateTime(string text, out DateTime parsed, out bool hasSeconds)
+        {
+            parsed = DateTime.MinValue;
+            hasSeconds = true;
+            if (string.IsNullOrWhiteSpace(text))
+                return false;
+
+            string trimmed = text.Trim();
             string[] formats = new string[] {
                 "dd/MM/yyyy HH:mm:ss",
                 "d/M/yyyy HH:mm:ss",
@@ -1135,15 +1168,24 @@ namespace HisHotkey
                 "dd/MM/yyyy H:mm:ss",
                 "dd/MM/yyyy H:mm"
             };
-            bool hasSeconds = true;
-            if (!DateTime.TryParseExact(oldVal, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+            bool ok = DateTime.TryParseExact(trimmed, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed);
+            if (!ok)
             {
-                if (!DateTime.TryParse(oldVal, new CultureInfo("vi-VN"), DateTimeStyles.None, out dt))
-                    return false;
+                ok = DateTime.TryParse(trimmed, new CultureInfo("vi-VN"), DateTimeStyles.None, out parsed);
             }
-            if (oldVal.Length <= 16) hasSeconds = false;
+            if (!ok) return false;
+            hasSeconds = (trimmed.Length > 16);
+            return true;
+        }
 
-            DateTime newDt = dt.AddMinutes(1);
+        public static bool TrySetApprovalDateTime(IntPtr dateEntryHwnd, DateTime newDt, bool hasSeconds, IntPtr focusAfterHwnd, out string oldVal, out string newVal)
+        {
+            oldVal = "";
+            newVal = "";
+            if (dateEntryHwnd == IntPtr.Zero || !IsWindow(dateEntryHwnd))
+                return false;
+
+            oldVal = (GetWindowTextFast(dateEntryHwnd) ?? "").Trim();
             newVal = hasSeconds ? newDt.ToString("dd/MM/yyyy HH:mm:ss", CultureInfo.InvariantCulture)
                                 : newDt.ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture);
             string digits = hasSeconds ? newDt.ToString("ddMMyyyyHHmmss", CultureInfo.InvariantCulture)
@@ -1160,12 +1202,15 @@ namespace HisHotkey
             // Using EM_SETSEL(0, -1) + WM_CLEAR + WM_CHAR(digits) updates both reliably without touching Clipboard.
             // All sleeps and SendMessageTimeout calls run completely detached from AttachThreadInput.
             IntPtr res;
-            SendMessageTimeout(dateEntryHwnd, EM_SETSEL, IntPtr.Zero, (IntPtr)(-1), SMTO_ABORTIFHUNG, 150, out res);
-            SendMessageTimeout(dateEntryHwnd, WM_CLEAR, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 150, out res);
+            if (SendMessageTimeout(dateEntryHwnd, EM_SETSEL, IntPtr.Zero, (IntPtr)(-1), SMTO_ABORTIFHUNG, 150, out res) == IntPtr.Zero)
+                return false;
+            if (SendMessageTimeout(dateEntryHwnd, WM_CLEAR, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 150, out res) == IntPtr.Zero)
+                return false;
             Thread.Sleep(20);
             for (int i = 0; i < digits.Length; i++)
             {
-                SendMessageTimeout(dateEntryHwnd, WM_CHAR, (IntPtr)digits[i], IntPtr.Zero, SMTO_ABORTIFHUNG, 120, out res);
+                if (SendMessageTimeout(dateEntryHwnd, WM_CHAR, (IntPtr)digits[i], IntPtr.Zero, SMTO_ABORTIFHUNG, 120, out res) == IntPtr.Zero)
+                    return false;
             }
             Thread.Sleep(35);
             string readBack = (GetWindowTextFast(dateEntryHwnd) ?? "").Trim();
@@ -1178,6 +1223,22 @@ namespace HisHotkey
             }
 
             return MatchesDateMinute(readBack, newDt);
+        }
+
+        public static bool TryIncrementApprovalMinute(IntPtr dateEntryHwnd, IntPtr focusAfterHwnd, out string oldVal, out string newVal)
+        {
+            oldVal = "";
+            newVal = "";
+            if (dateEntryHwnd == IntPtr.Zero || !IsWindow(dateEntryHwnd))
+                return false;
+
+            oldVal = (GetWindowTextFast(dateEntryHwnd) ?? "").Trim();
+            DateTime dt;
+            bool hasSeconds;
+            if (!TryParseHisDateTime(oldVal, out dt, out hasSeconds))
+                return false;
+
+            return TrySetApprovalDateTime(dateEntryHwnd, dt.AddMinutes(1), hasSeconds, focusAfterHwnd, out oldVal, out newVal);
         }
 
         private static bool MatchesDateMinute(string text, DateTime expected)

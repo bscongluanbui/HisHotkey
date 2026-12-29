@@ -32,6 +32,8 @@ namespace HisHotkey
         public bool StartMinimizedToTray { get; set; }
         public bool AutoUpdateEnabled { get; set; }
         public string UpdateManifestUrl { get; set; }
+        public bool AutoReturnToListEnabled { get; set; }
+        public bool AutoAbnormalStatusEnabled { get; set; }
 
         public AppConfig()
         {
@@ -52,6 +54,8 @@ namespace HisHotkey
             StartMinimizedToTray = true;
             AutoUpdateEnabled = true;
             UpdateManifestUrl = DefaultUpdateManifestUrl;
+            AutoReturnToListEnabled = true;
+            AutoAbnormalStatusEnabled = true;
         }
 
         public static string ConfigPath

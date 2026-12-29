@@ -51,7 +51,29 @@ namespace HisHotkey
             public IntPtr ApproveBtn;
             public IntPtr ViewBtn;
             public IntPtr ApproverLabel;
+            public IntPtr KetLuanContainer;
+            public IntPtr KetLuanRich;
+            public IntPtr RadioGroup;
+            public IntPtr RbBinhThuong;
+            public IntPtr RbNghiNgo;
+            public IntPtr RbBenhLy;
             public List<string> LastItems;
+        }
+
+        private class StatusTrackState
+        {
+            public string LastCaseKey;
+            public string LastNormConclusion;
+            public int StableTicks;
+            public string LastAutoAppliedKey;
+
+            public StatusTrackState()
+            {
+                LastCaseKey = "";
+                LastNormConclusion = "";
+                StableTicks = 0;
+                LastAutoAppliedKey = "";
+            }
         }
 
         private class SaveAssistSession
@@ -63,6 +85,7 @@ namespace HisHotkey
         private readonly ConcurrentDictionary<int, bool> _runningPids = new ConcurrentDictionary<int, bool>();
         private readonly ConcurrentDictionary<int, SaveAssistSession> _saveAssistSessions = new ConcurrentDictionary<int, SaveAssistSession>();
         private readonly Dictionary<IntPtr, ComboTrackState> _comboStates = new Dictionary<IntPtr, ComboTrackState>();
+        private readonly Dictionary<IntPtr, StatusTrackState> _statusStates = new Dictionary<IntPtr, StatusTrackState>();
         private readonly Dictionary<IntPtr, CachedWindowControls> _windowCache = new Dictionary<IntPtr, CachedWindowControls>();
         private readonly object _comboLock = new object();
 
@@ -95,6 +118,11 @@ namespace HisHotkey
         public bool IsWorkflowRunningForPid(int pid)
         {
             return _runningPids.ContainsKey(pid) || _saveAssistSessions.ContainsKey(pid);
+        }
+
+        public bool IsAnyWorkflowRunning()
+        {
+            return !_runningPids.IsEmpty || !_saveAssistSessions.IsEmpty;
         }
 
         public void TriggerWorkflow(IntPtr targetWindow, int pid, bool signAndPrint)
@@ -164,7 +192,9 @@ namespace HisHotkey
                     return;
                 }
                 Log("Đang ở sẵn cửa sổ Xem phiếu (đã xác nhận Duyệt) → Tiến hành " + modeLabel + ".");
-                PerformSignInPopup(rootHwnd, mainHis, mainBtnKhoa, mainLblKhoa, pid, signAndPrint, false, keepPopupOpen, new HashSet<IntPtr>());
+                bool popupOk = PerformSignInPopup(rootHwnd, mainHis, mainBtnKhoa, mainLblKhoa, pid, signAndPrint, false, keepPopupOpen, new HashSet<IntPtr>());
+                if (popupOk && !keepPopupOpen)
+                    ReturnToListTabWithoutClosingCase(mainHis, pid, null);
                 return;
             }
 
@@ -201,7 +231,9 @@ namespace HisHotkey
                         return;
                     }
                     Log("Phát hiện cửa sổ Xem phiếu đang mở (đã xác nhận Duyệt) → Tiến hành " + modeLabel + ".");
-                    PerformSignInPopup(popupCandidate, mainHisCandidate, btnKhoa.Hwnd, lblKhoaHwnd, pid, signAndPrint, false, keepPopupOpen, new HashSet<IntPtr>());
+                    bool popupOk = PerformSignInPopup(popupCandidate, mainHisCandidate, btnKhoa.Hwnd, lblKhoaHwnd, pid, signAndPrint, false, keepPopupOpen, new HashSet<IntPtr>());
+                    if (popupOk && !keepPopupOpen)
+                        ReturnToListTabWithoutClosingCase(mainHisCandidate, pid, initialControls);
                     return;
                 }
                 if (mainHisCandidate != IntPtr.Zero)
@@ -223,6 +255,8 @@ namespace HisHotkey
             HisControlInfo btnXem = FindViewButton(initialControls);
             HisControlInfo lblNguoiKhoa = FindControlByName(initialControls, "lbTenNguoiKhoa");
             HisControlInfo dateEntry = FindApprovalDateEntry(initialControls);
+            HisControlInfo execDateEntry = FindChildDateEntryByParentName(initialControls, "datNgayTHien");
+            HisControlInfo reqDateEntry = FindChildDateEntryByParentName(initialControls, "datNgayYeuCau");
 
             bool alreadyApproved = IsAlreadyApproved(btnKhoa, btnXem, lblNguoiKhoa);
             if (alreadyApproved)
@@ -234,9 +268,38 @@ namespace HisHotkey
                 HisControlInfo btnLuu = FindSaveButton(initialControls);
                 HisControlInfo lblCapNhat = FindControlByName(initialControls, "lbTTCapNhat");
 
+                // Auto-select 'Nghi ngờ' before Save/Approve when conclusion is not normal (zero extra scan)
+                if (_config.AutoAbnormalStatusEnabled)
+                {
+                    IntPtr klC, klR, rGrp, rbBt, rbNn, rbBl;
+                    FindConclusionStatusControls(initialControls, out klC, out klR, out rGrp, out rbBt, out rbNn, out rbBl);
+                    if (rbNn != IntPtr.Zero)
+                    {
+                        string conclTxt = ReadConclusionText(klR, klC);
+                        string radioTxt = ReadConclusionRadioStatus(rGrp, rbBt, rbNn, rbBl);
+                        if (ShouldAutoMarkSuspected(conclTxt, radioTxt))
+                        {
+                            if (TrySelectSuspectedRadio(rGrp, rbBt, rbNn, rbBl))
+                                Log("Tự chọn trạng thái kết luận: Nghi ngờ.");
+                        }
+                    }
+                }
+
+                // 1-shot approval date alignment before Save/Approve (avoids multi-round +1 min error retries)
+                if (dateEntry != null && Win32Interop.IsWindowEnabled(dateEntry.Hwnd))
+                {
+                    string adjOld, adjNew;
+                    IntPtr focusAfter = (btnLuu != null && Win32Interop.IsWindowEnabled(btnLuu.Hwnd)) ? btnLuu.Hwnd : btnKhoa.Hwnd;
+                    if (AlignApprovalDateOneShot(rootHwnd, pid, ref dateEntry, ref execDateEntry, ref reqDateEntry, focusAfter, false, out adjOld, out adjNew))
+                    {
+                        Log("Tự cân chỉnh Ngày duyệt (1 bước): " + adjOld + " → " + adjNew);
+                        Thread.Sleep(fastMode ? 60 : 90);
+                    }
+                }
+
                 if (btnLuu != null && Win32Interop.IsWindowEnabled(btnLuu.Hwnd))
                 {
-                    bool saved = RunSaveWithRetry(rootHwnd, pid, btnLuu, btnKhoa, lblCapNhat, ref dateEntry, fastMode);
+                    bool saved = RunSaveWithRetry(rootHwnd, pid, btnLuu, btnKhoa, lblCapNhat, ref dateEntry, ref execDateEntry, ref reqDateEntry, fastMode, true);
                     if (!saved)
                         return;
 
@@ -251,7 +314,7 @@ namespace HisHotkey
                 }
                 else
                 {
-                    bool approved = RunApproveWithRetry(rootHwnd, pid, btnKhoa, lblNguoiKhoa, ref btnXem, ref dateEntry);
+                    bool approved = RunApproveWithRetry(rootHwnd, pid, btnKhoa, lblNguoiKhoa, ref btnXem, ref dateEntry, ref execDateEntry, ref reqDateEntry);
                     if (!approved)
                         return;
                 }
@@ -322,6 +385,11 @@ namespace HisHotkey
                 {
                     WindowCloakManager.EndSession(pid, !completedCleanly);
                 }
+            }
+
+            if (completedCleanly && !keepPopupOpen)
+            {
+                ReturnToListTabWithoutClosingCase(rootHwnd, pid, initialControls);
             }
         }
 
@@ -490,6 +558,8 @@ namespace HisHotkey
                 HisControlInfo btnKhoa = FindApproveButton(mainControls);
                 HisControlInfo lblCapNhat = FindControlByName(mainControls, "lbTTCapNhat");
                 HisControlInfo dateEntry = FindApprovalDateEntry(mainControls);
+                HisControlInfo execDateEntry = FindChildDateEntryByParentName(mainControls, "datNgayTHien");
+                HisControlInfo reqDateEntry = FindChildDateEntryByParentName(mainControls, "datNgayYeuCau");
 
                 if (btnLuu == null || !Win32Interop.IsWindowEnabled(btnLuu.Hwnd))
                 {
@@ -499,20 +569,20 @@ namespace HisHotkey
 
                 if (dateEntry == null)
                 {
-                    AlertError("Không tìm thấy ô Ngày duyệt", "Gặp lỗi thời gian khi nhấn Ctrl+S nhưng không tìm thấy ô Ngày duyệt để tự động tăng +1 phút.");
+                    AlertError("Không tìm thấy ô Ngày duyệt", "Gặp lỗi thời gian khi nhấn Ctrl+S nhưng không tìm thấy ô Ngày duyệt để tự động cân chỉnh.");
                     return;
                 }
 
                 string oldVal, newVal;
-                if (!Win32Interop.TryIncrementApprovalMinute(dateEntry.Hwnd, btnLuu.Hwnd, out oldVal, out newVal))
+                if (!AlignApprovalDateOneShot(rootHwnd, pid, ref dateEntry, ref execDateEntry, ref reqDateEntry, btnLuu.Hwnd, true, out oldVal, out newVal))
                 {
                     AlertError("Không sửa được ô Ngày duyệt", "Giá trị hiện tại: '" + oldVal + "'. Vui lòng kiểm tra định dạng ngày giờ.");
                     return;
                 }
 
-                Log("[Hỗ trợ Save] Lỗi thời gian khi nhấn Ctrl+S → Đã tăng +1 phút: " + oldVal + " → " + newVal + ". Đang Lưu lại...");
+                Log("[Hỗ trợ Save] Lỗi thời gian khi nhấn Ctrl+S → Đã cân chỉnh 1 bước: " + oldVal + " → " + newVal + ". Đang Lưu lại...");
                 Thread.Sleep(120);
-                RunSaveWithRetry(rootHwnd, pid, btnLuu, btnKhoa, lblCapNhat, ref dateEntry, _config.FastMode, false);
+                RunSaveWithRetry(rootHwnd, pid, btnLuu, btnKhoa, lblCapNhat, ref dateEntry, ref execDateEntry, ref reqDateEntry, _config.FastMode, false);
             }
             finally
             {
@@ -523,10 +593,12 @@ namespace HisHotkey
 
         private bool RunSaveWithRetry(IntPtr rootHwnd, int pid, HisControlInfo btnLuu, HisControlInfo btnKhoa, HisControlInfo lblCapNhat, ref HisControlInfo dateEntry, bool fastMode)
         {
-            return RunSaveWithRetry(rootHwnd, pid, btnLuu, btnKhoa, lblCapNhat, ref dateEntry, fastMode, true);
+            HisControlInfo execDate = null;
+            HisControlInfo reqDate = null;
+            return RunSaveWithRetry(rootHwnd, pid, btnLuu, btnKhoa, lblCapNhat, ref dateEntry, ref execDate, ref reqDate, fastMode, true);
         }
 
-        private bool RunSaveWithRetry(IntPtr rootHwnd, int pid, HisControlInfo btnLuu, HisControlInfo btnKhoa, HisControlInfo lblCapNhat, ref HisControlInfo dateEntry, bool fastMode, bool closeSuccessToast)
+        private bool RunSaveWithRetry(IntPtr rootHwnd, int pid, HisControlInfo btnLuu, HisControlInfo btnKhoa, HisControlInfo lblCapNhat, ref HisControlInfo dateEntry, ref HisControlInfo execDateEntry, ref HisControlInfo reqDateEntry, bool fastMode, bool closeSuccessToast)
         {
             const int maxAttempts = 15;
             int pollMs = fastMode ? 40 : 70;
@@ -603,13 +675,13 @@ namespace HisHotkey
                                 }
 
                                 string oldVal, newVal;
-                                if (!Win32Interop.TryIncrementApprovalMinute(dateEntry.Hwnd, btnLuu.Hwnd, out oldVal, out newVal))
+                                if (!AlignApprovalDateOneShot(rootHwnd, pid, ref dateEntry, ref execDateEntry, ref reqDateEntry, btnLuu.Hwnd, true, out oldVal, out newVal))
                                 {
                                     AlertError("Không sửa được ô Ngày duyệt", "Giá trị hiện tại: '" + oldVal + "'. Vui lòng kiểm tra định dạng ngày giờ.");
                                     return false;
                                 }
 
-                                Log("Lỗi thời gian ở bước Lưu → Đã tăng +1 phút ô Ngày duyệt: " + oldVal + " → " + newVal + ". Thử lưu lại...");
+                                Log("Lỗi thời gian ở bước Lưu → Đã cân chỉnh ô Ngày duyệt (1 bước): " + oldVal + " → " + newVal + ". Thử lưu lại...");
                                 Thread.Sleep(fastMode ? 120 : 180);
                                 shouldRetry = true;
                                 break;
@@ -669,13 +741,13 @@ namespace HisHotkey
                                         }
 
                                         string oldVal, newVal;
-                                        if (!Win32Interop.TryIncrementApprovalMinute(dateEntry.Hwnd, btnLuu.Hwnd, out oldVal, out newVal))
+                                        if (!AlignApprovalDateOneShot(rootHwnd, pid, ref dateEntry, ref execDateEntry, ref reqDateEntry, btnLuu.Hwnd, true, out oldVal, out newVal))
                                         {
                                             AlertError("Không sửa được ô Ngày duyệt", "Giá trị hiện tại: '" + oldVal + "'. Vui lòng kiểm tra định dạng ngày giờ.");
                                             return false;
                                         }
 
-                                        Log("Lỗi thời gian ở bước Lưu → Đã tăng +1 phút ô Ngày duyệt: " + oldVal + " → " + newVal + ". Thử lưu lại...");
+                                        Log("Lỗi thời gian ở bước Lưu → Đã cân chỉnh ô Ngày duyệt (1 bước): " + oldVal + " → " + newVal + ". Thử lưu lại...");
                                         Thread.Sleep(fastMode ? 120 : 180);
                                         shouldRetry = true;
                                         break;
@@ -713,7 +785,7 @@ namespace HisHotkey
             return false;
         }
 
-        private bool RunApproveWithRetry(IntPtr rootHwnd, int pid, HisControlInfo btnKhoa, HisControlInfo lblNguoiKhoa, ref HisControlInfo btnXem, ref HisControlInfo dateEntry)
+        private bool RunApproveWithRetry(IntPtr rootHwnd, int pid, HisControlInfo btnKhoa, HisControlInfo lblNguoiKhoa, ref HisControlInfo btnXem, ref HisControlInfo dateEntry, ref HisControlInfo execDateEntry, ref HisControlInfo reqDateEntry)
         {
             const int maxAttempts = 15;
             for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -793,13 +865,13 @@ namespace HisHotkey
                                 }
 
                                 string oldVal, newVal;
-                                if (!Win32Interop.TryIncrementApprovalMinute(dateEntry.Hwnd, btnKhoa.Hwnd, out oldVal, out newVal))
+                                if (!AlignApprovalDateOneShot(rootHwnd, pid, ref dateEntry, ref execDateEntry, ref reqDateEntry, btnKhoa.Hwnd, true, out oldVal, out newVal))
                                 {
                                     AlertError("Không sửa được ô Ngày duyệt", "Giá trị hiện tại: '" + oldVal + "'. Vui lòng kiểm tra định dạng ngày giờ.");
                                     return false;
                                 }
 
-                                Log("Trường hợp 1 (lỗi ngày duyệt) → Đã tăng +1 phút: " + oldVal + " → " + newVal + ". Thử duyệt lại...");
+                                Log("Trường hợp 1 (lỗi ngày duyệt) → Đã cân chỉnh 1 bước: " + oldVal + " → " + newVal + ". Thử duyệt lại...");
                                 Thread.Sleep(180);
                                 shouldRetry = true;
                                 break;
@@ -1323,17 +1395,20 @@ namespace HisHotkey
                     bool cacheValid = false;
                     lock (_comboLock)
                     {
-                        if (_windowCache.TryGetValue(w, out cached) &&
-                            cached.DeviceCombo != IntPtr.Zero &&
-                            Win32Interop.IsWindow(cached.DeviceCombo) &&
-                            Win32Interop.IsWindowVisible(cached.DeviceCombo))
+                        if (_windowCache.TryGetValue(w, out cached))
                         {
                             bool hasCaseIdCtrl =
                                 (cached.PatientEntry != IntPtr.Zero && Win32Interop.IsWindow(cached.PatientEntry) && Win32Interop.IsWindowVisible(cached.PatientEntry)) ||
                                 (cached.OrderCombo != IntPtr.Zero && Win32Interop.IsWindow(cached.OrderCombo) && Win32Interop.IsWindowVisible(cached.OrderCombo));
                             bool hasApproveCtrl =
                                 (cached.ApproveBtn != IntPtr.Zero && Win32Interop.IsWindow(cached.ApproveBtn) && Win32Interop.IsWindowVisible(cached.ApproveBtn));
-                            if (hasCaseIdCtrl && hasApproveCtrl)
+                            bool hasPrimaryFeatureCtrl =
+                                (cached.DeviceCombo != IntPtr.Zero && Win32Interop.IsWindow(cached.DeviceCombo) && Win32Interop.IsWindowVisible(cached.DeviceCombo)) ||
+                                (cached.RbNghiNgo != IntPtr.Zero && Win32Interop.IsWindow(cached.RbNghiNgo) && Win32Interop.IsWindowVisible(cached.RbNghiNgo));
+                            bool statusHandlesAlive =
+                                (cached.KetLuanRich == IntPtr.Zero || Win32Interop.IsWindow(cached.KetLuanRich)) &&
+                                (cached.RbNghiNgo == IntPtr.Zero || Win32Interop.IsWindow(cached.RbNghiNgo));
+                            if (hasCaseIdCtrl && hasApproveCtrl && hasPrimaryFeatureCtrl && statusHandlesAlive)
                                 cacheValid = true;
                         }
                     }
@@ -1360,13 +1435,21 @@ namespace HisHotkey
                         cached.ViewBtn = (xemFound != null) ? xemFound.Hwnd : IntPtr.Zero;
                         HisControlInfo lblFound = FindControlByName(controls, "lbTenNguoiKhoa");
                         cached.ApproverLabel = (lblFound != null) ? lblFound.Hwnd : IntPtr.Zero;
+                        IntPtr klC, klR, rGrp, rbBt, rbNn, rbBl;
+                        FindConclusionStatusControls(controls, out klC, out klR, out rGrp, out rbBt, out rbNn, out rbBl);
+                        cached.KetLuanContainer = klC;
+                        cached.KetLuanRich = klR;
+                        cached.RadioGroup = rGrp;
+                        cached.RbBinhThuong = rbBt;
+                        cached.RbNghiNgo = rbNn;
+                        cached.RbBenhLy = rbBl;
                         if (cached.DeviceCombo != IntPtr.Zero)
                             cached.LastItems = Win32Interop.ReadComboItems(cached.DeviceCombo);
 
                         // Only persist cache when all required controls were found (never poison cache on partial scan)
-                        if (cached.DeviceCombo != IntPtr.Zero &&
-                            cached.ApproveBtn != IntPtr.Zero &&
-                            (cached.PatientEntry != IntPtr.Zero || cached.OrderCombo != IntPtr.Zero))
+                        if (cached.ApproveBtn != IntPtr.Zero &&
+                            (cached.PatientEntry != IntPtr.Zero || cached.OrderCombo != IntPtr.Zero) &&
+                            (cached.DeviceCombo != IntPtr.Zero || cached.RbNghiNgo != IntPtr.Zero))
                         {
                             lock (_comboLock)
                             {
@@ -1376,6 +1459,118 @@ namespace HisHotkey
                     }
 
                     totalHisWindows++;
+
+                    if (!_config.MasterEnabled)
+                        continue;
+
+                    string maYTe = (cached.PatientEntry != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.PatientEntry) ?? "").Trim() : "";
+                    string soPhieu = (cached.OrderCombo != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.OrderCombo) ?? "").Trim() : "";
+                    string approveText = (cached.ApproveBtn != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.ApproveBtn) ?? "").Trim() : "";
+                    string approverText = (cached.ApproverLabel != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.ApproverLabel) ?? "").Trim() : "";
+                    bool approved = IsStrictlyApprovedState(approveText, approverText);
+
+                    // Re-confirm responsiveness so we never act on blank text returned during a transient hitch
+                    if (!Win32Interop.IsWindowResponsive(w, 60))
+                        continue;
+
+                    string caseKey = maYTe + "|" + soPhieu;
+
+                    // Feature 3: Passive auto-select 'Nghi ngờ' when conclusion is abnormal (zero extra scans, focus/menu-safe, never overrides doctor!)
+                    if (_config.AutoAbnormalStatusEnabled && !approved && caseKey != "|" &&
+                        cached.RbNghiNgo != IntPtr.Zero && Win32Interop.IsWindowVisible(cached.RbNghiNgo) && Win32Interop.IsWindowEnabled(cached.RbNghiNgo))
+                    {
+                        IntPtr focusedHwnd;
+                        bool inMenuOrCapture;
+                        Win32Interop.GetWindowGuiFocusAndMenuState(w, out focusedHwnd, out inMenuOrCapture);
+                        bool typingInKetLuan = (focusedHwnd != IntPtr.Zero) &&
+                            (focusedHwnd == cached.KetLuanRich ||
+                             focusedHwnd == cached.KetLuanContainer ||
+                             (cached.KetLuanContainer != IntPtr.Zero && Win32Interop.GetParent(focusedHwnd) == cached.KetLuanContainer));
+
+                        if (inMenuOrCapture)
+                        {
+                            // Never steal/dismiss an open dropdown or context menu
+                        }
+                        else if (typingInKetLuan)
+                        {
+                            // Reset debounce while doctor's caret is actively inside Conclusion box (never steal focus mid-typing)
+                            lock (_comboLock)
+                            {
+                                StatusTrackState stTyping;
+                                if (_statusStates.TryGetValue(w, out stTyping))
+                                    stTyping.StableTicks = 0;
+                            }
+                        }
+                        else
+                        {
+                            string conclTxt = ReadConclusionText(cached.KetLuanRich, cached.KetLuanContainer);
+                            string normConcl = HisQuickHistory.ModalityClassifier.NormalizeText(conclTxt);
+                            bool shouldAutoSuspect = false;
+                            string autoKey = caseKey + "|" + normConcl;
+                            lock (_comboLock)
+                            {
+                                StatusTrackState st;
+                                if (!_statusStates.TryGetValue(w, out st))
+                                {
+                                    st = new StatusTrackState();
+                                    _statusStates[w] = st;
+                                }
+                                if (st.LastCaseKey != caseKey)
+                                {
+                                    st.LastCaseKey = caseKey;
+                                    st.LastNormConclusion = "";
+                                    st.StableTicks = 0;
+                                    st.LastAutoAppliedKey = "";
+                                }
+                                if (normConcl.Length >= 3)
+                                {
+                                    if (string.Equals(st.LastNormConclusion, normConcl, StringComparison.Ordinal))
+                                        st.StableTicks++;
+                                    else
+                                    {
+                                        st.LastNormConclusion = normConcl;
+                                        st.StableTicks = 1;
+                                    }
+                                    if (st.StableTicks >= 2 && st.LastAutoAppliedKey != autoKey)
+                                    {
+                                        shouldAutoSuspect = true;
+                                    }
+                                }
+                                else
+                                {
+                                    st.LastNormConclusion = "";
+                                    st.StableTicks = 0;
+                                }
+                            }
+
+                            if (shouldAutoSuspect)
+                            {
+                                string curRadio = ReadConclusionRadioStatus(cached.RadioGroup, cached.RbBinhThuong, cached.RbNghiNgo, cached.RbBenhLy);
+                                if (ShouldAutoMarkSuspected(conclTxt, curRadio))
+                                {
+                                    if (TrySelectSuspectedRadio(cached.RadioGroup, cached.RbBinhThuong, cached.RbNghiNgo, cached.RbBenhLy))
+                                    {
+                                        lock (_comboLock)
+                                        {
+                                            StatusTrackState curSt;
+                                            if (_statusStates.TryGetValue(w, out curSt))
+                                                curSt.LastAutoAppliedKey = autoKey;
+                                        }
+                                        Log("Tự chọn trạng thái kết luận: Nghi ngờ (ca " + maYTe + ").");
+                                    }
+                                }
+                                else
+                                {
+                                    lock (_comboLock)
+                                    {
+                                        StatusTrackState curSt;
+                                        if (_statusStates.TryGetValue(w, out curSt))
+                                            curSt.LastAutoAppliedKey = autoKey;
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     if (cached.DeviceCombo == IntPtr.Zero || !Win32Interop.IsWindowVisible(cached.DeviceCombo))
                         continue;
@@ -1395,25 +1590,12 @@ namespace HisHotkey
                     if (items != null && items.Count > 0 && discoveredDevices == null)
                         discoveredDevices = items;
 
-                    if (!_config.MasterEnabled || !_config.DefaultDeviceEnabled || string.IsNullOrEmpty(_config.SelectedDevice))
-                        continue;
-
-                    int curSel;
-                    if (!Win32Interop.TryGetComboSelectedIndex(cached.DeviceCombo, out curSel))
-                        continue;
-
-                    string maYTe = (cached.PatientEntry != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.PatientEntry) ?? "").Trim() : "";
-                    string soPhieu = (cached.OrderCombo != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.OrderCombo) ?? "").Trim() : "";
-                    string approveText = (cached.ApproveBtn != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.ApproveBtn) ?? "").Trim() : "";
-                    string approverText = (cached.ApproverLabel != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.ApproverLabel) ?? "").Trim() : "";
-                    bool approved = IsStrictlyApprovedState(approveText, approverText);
+                    int curSel = -1;
+                    bool hasValidCurSel = Win32Interop.TryGetComboSelectedIndex(cached.DeviceCombo, out curSel);
                     bool cboEnabled = Win32Interop.IsWindowEnabled(cached.DeviceCombo);
 
-                    // Re-confirm responsiveness so we never act on blank text returned during a transient hitch
-                    if (!Win32Interop.IsWindowResponsive(w, 60))
+                    if (!_config.DefaultDeviceEnabled || string.IsNullOrEmpty(_config.SelectedDevice) || !hasValidCurSel)
                         continue;
-
-                    string caseKey = maYTe + "|" + soPhieu;
 
                     ComboTrackState state;
                     bool shouldSelect = false;
@@ -1493,7 +1675,10 @@ namespace HisHotkey
                         staleWins.Add(w);
                 }
                 for (int i = 0; i < staleWins.Count; i++)
+                {
                     _windowCache.Remove(staleWins[i]);
+                    _statusStates.Remove(staleWins[i]);
+                }
             }
 
             if (totalHisWindows != _lastWindowCount)
@@ -1969,6 +2154,304 @@ namespace HisHotkey
                 return true;
 
             return false;
+        }
+
+        public static bool ComputeOneShotApprovalTarget(
+            string approvalText,
+            string execText,
+            string reqText,
+            bool forceIncrement,
+            out DateTime targetDt,
+            out bool hasSeconds)
+        {
+            targetDt = DateTime.MinValue;
+            hasSeconds = true;
+
+            DateTime approvalDt;
+            if (!Win32Interop.TryParseHisDateTime(approvalText, out approvalDt, out hasSeconds))
+                return false;
+
+            DateTime minReq = DateTime.MinValue;
+            bool hasMinReq = false;
+
+            DateTime execDt;
+            bool hsDummy;
+            if (Win32Interop.TryParseHisDateTime(execText, out execDt, out hsDummy))
+            {
+                minReq = execDt;
+                hasMinReq = true;
+            }
+
+            DateTime reqDt;
+            if (Win32Interop.TryParseHisDateTime(reqText, out reqDt, out hsDummy))
+            {
+                if (!hasMinReq || reqDt > minReq)
+                {
+                    minReq = reqDt;
+                    hasMinReq = true;
+                }
+            }
+
+            if (!forceIncrement)
+            {
+                if (hasMinReq && approvalDt <= minReq)
+                {
+                    targetDt = minReq.AddMinutes(1);
+                    return true;
+                }
+                return false;
+            }
+
+            DateTime baseDt = (hasMinReq && minReq > approvalDt) ? minReq : approvalDt;
+            targetDt = baseDt.AddMinutes(1);
+            return true;
+        }
+
+        private static HisControlInfo FindChildDateEntryByParentName(List<HisControlInfo> controls, string parentName)
+        {
+            if (controls == null || string.IsNullOrEmpty(parentName)) return null;
+            HisControlInfo hiddenFallback = null;
+            for (int p = 0; p < controls.Count; p++)
+            {
+                HisControlInfo parent = controls[p];
+                if (!string.Equals(parent.ControlName, parentName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    HisControlInfo c = controls[i];
+                    if (c.ParentHwnd == parent.Hwnd &&
+                        (string.Equals(c.ControlName, "dateEntry", StringComparison.OrdinalIgnoreCase) ||
+                         c.ClassName.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        if (parent.Visible && c.Visible)
+                            return c;
+                        if (hiddenFallback == null)
+                            hiddenFallback = c;
+                    }
+                }
+            }
+            return hiddenFallback;
+        }
+
+        private static bool AlignApprovalDateOneShot(
+            IntPtr rootHwnd,
+            int pid,
+            ref HisControlInfo dateEntry,
+            ref HisControlInfo execDateEntry,
+            ref HisControlInfo reqDateEntry,
+            IntPtr focusAfterHwnd,
+            bool forceIncrement,
+            out string oldVal,
+            out string newVal)
+        {
+            oldVal = "";
+            newVal = "";
+            if (dateEntry == null || !Win32Interop.IsWindow(dateEntry.Hwnd))
+            {
+                List<HisControlInfo> refreshed = Win32Interop.ScanWindowControls(rootHwnd, pid);
+                dateEntry = FindApprovalDateEntry(refreshed);
+                execDateEntry = FindChildDateEntryByParentName(refreshed, "datNgayTHien");
+                reqDateEntry = FindChildDateEntryByParentName(refreshed, "datNgayYeuCau");
+            }
+            if (dateEntry == null)
+                return false;
+
+            oldVal = (Win32Interop.GetWindowTextFast(dateEntry.Hwnd) ?? "").Trim();
+            string execTxt = (execDateEntry != null && Win32Interop.IsWindow(execDateEntry.Hwnd)) ? (Win32Interop.GetWindowTextFast(execDateEntry.Hwnd) ?? "").Trim() : "";
+            string reqTxt = (reqDateEntry != null && Win32Interop.IsWindow(reqDateEntry.Hwnd)) ? (Win32Interop.GetWindowTextFast(reqDateEntry.Hwnd) ?? "").Trim() : "";
+
+            DateTime targetDt;
+            bool hasSeconds;
+            if (!ComputeOneShotApprovalTarget(oldVal, execTxt, reqTxt, forceIncrement, out targetDt, out hasSeconds))
+                return false;
+
+            return Win32Interop.TrySetApprovalDateTime(dateEntry.Hwnd, targetDt, hasSeconds, focusAfterHwnd, out oldVal, out newVal);
+        }
+
+        public static bool IsNormalConclusionText(string conclusionText)
+        {
+            string norm = HisQuickHistory.ModalityClassifier.NormalizeText(conclusionText);
+            if (string.IsNullOrEmpty(norm) || norm.Length < 3)
+                return true;
+
+            string[] normalPhrases = new string[] {
+                "chua ghi nhan bat thuong",
+                "chua phat hien bat thuong",
+                "khong ghi nhan bat thuong",
+                "khong phat hien bat thuong",
+                "chua thay bat thuong",
+                "khong thay bat thuong"
+            };
+            for (int i = 0; i < normalPhrases.Length; i++)
+            {
+                if (norm.IndexOf(normalPhrases[i], StringComparison.Ordinal) >= 0)
+                    return true;
+            }
+
+            // Check "binh thuong" only when NOT negated by "khong " (e.g. "khong binh thuong")
+            int idx = 0;
+            while (idx <= norm.Length - "binh thuong".Length)
+            {
+                int found = norm.IndexOf("binh thuong", idx, StringComparison.Ordinal);
+                if (found < 0) break;
+                bool negated = (found >= 6 && norm.Substring(found - 6, 6) == "khong ");
+                if (!negated)
+                    return true;
+                idx = found + 1;
+            }
+            return false;
+        }
+
+        public static bool ShouldAutoMarkSuspected(string conclusionText, string currentRadioStatus)
+        {
+            string cur = HisQuickHistory.ModalityClassifier.NormalizeText(currentRadioStatus);
+            if (!string.Equals(cur, "binh thuong", StringComparison.Ordinal))
+                return false;
+            return !IsNormalConclusionText(conclusionText);
+        }
+
+        private static void FindConclusionStatusControls(
+            List<HisControlInfo> controls,
+            out IntPtr ketLuanContainer,
+            out IntPtr ketLuanRich,
+            out IntPtr radioGroup,
+            out IntPtr rbBinhThuong,
+            out IntPtr rbNghiNgo,
+            out IntPtr rbBenhLy)
+        {
+            ketLuanContainer = IntPtr.Zero;
+            ketLuanRich = IntPtr.Zero;
+            radioGroup = IntPtr.Zero;
+            rbBinhThuong = IntPtr.Zero;
+            rbNghiNgo = IntPtr.Zero;
+            rbBenhLy = IntPtr.Zero;
+            if (controls == null) return;
+
+            HisControlInfo klCtrl = FindControlByName(controls, "txtKetLuan");
+            if (klCtrl != null)
+            {
+                ketLuanContainer = klCtrl.Hwnd;
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    HisControlInfo c = controls[i];
+                    if (c.ParentHwnd == ketLuanContainer && c.ClassName.IndexOf("RICHEDIT", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        ketLuanRich = c.Hwnd;
+                        break;
+                    }
+                }
+            }
+
+            HisControlInfo nnBtn = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                if (c.Visible &&
+                    c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                    string.Equals((c.Text ?? "").Trim(), "Nghi ngờ", StringComparison.OrdinalIgnoreCase))
+                {
+                    nnBtn = c;
+                    break;
+                }
+            }
+            if (nnBtn != null)
+            {
+                rbNghiNgo = nnBtn.Hwnd;
+                radioGroup = nnBtn.ParentHwnd;
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    HisControlInfo c = controls[i];
+                    if (c.ParentHwnd != radioGroup || !c.Visible || c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    string t = (c.Text ?? "").Trim();
+                    if (string.Equals(t, "Bình thường", StringComparison.OrdinalIgnoreCase))
+                        rbBinhThuong = c.Hwnd;
+                    else if (string.Equals(t, "Bệnh lý", StringComparison.OrdinalIgnoreCase))
+                        rbBenhLy = c.Hwnd;
+                }
+            }
+        }
+
+        private static string ReadConclusionText(IntPtr ketLuanRich, IntPtr ketLuanContainer)
+        {
+            if (ketLuanRich != IntPtr.Zero && Win32Interop.IsWindow(ketLuanRich))
+            {
+                string t = (Win32Interop.GetWindowTextFast(ketLuanRich) ?? "").Trim();
+                if (!string.IsNullOrEmpty(t)) return t;
+            }
+            if (ketLuanContainer != IntPtr.Zero && Win32Interop.IsWindow(ketLuanContainer))
+                return (Win32Interop.GetWindowTextFast(ketLuanContainer) ?? "").Trim();
+            return "";
+        }
+
+        private static string ReadConclusionRadioStatus(IntPtr radioGroup, IntPtr rbBinhThuong, IntPtr rbNghiNgo, IntPtr rbBenhLy)
+        {
+            if (radioGroup != IntPtr.Zero && Win32Interop.IsWindow(radioGroup))
+            {
+                string gTxt = (Win32Interop.GetWindowTextFast(radioGroup) ?? "").Trim();
+                if (string.Equals(gTxt, "Bình thường", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(gTxt, "Nghi ngờ", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(gTxt, "Bệnh lý", StringComparison.OrdinalIgnoreCase))
+                {
+                    return gTxt;
+                }
+            }
+            if (rbBenhLy != IntPtr.Zero && Win32Interop.IsButtonChecked(rbBenhLy)) return "Bệnh lý";
+            if (rbNghiNgo != IntPtr.Zero && Win32Interop.IsButtonChecked(rbNghiNgo)) return "Nghi ngờ";
+            if (rbBinhThuong != IntPtr.Zero && Win32Interop.IsButtonChecked(rbBinhThuong)) return "Bình thường";
+            return "";
+        }
+
+        private static bool TrySelectSuspectedRadio(IntPtr radioGroup, IntPtr rbBinhThuong, IntPtr rbNghiNgo, IntPtr rbBenhLy)
+        {
+            if (rbNghiNgo == IntPtr.Zero || !Win32Interop.IsWindow(rbNghiNgo) || !Win32Interop.IsWindowVisible(rbNghiNgo) || !Win32Interop.IsWindowEnabled(rbNghiNgo))
+                return false;
+
+            Win32Interop.ClickControlAsync(rbNghiNgo);
+            Thread.Sleep(45);
+            string after = ReadConclusionRadioStatus(radioGroup, rbBinhThuong, rbNghiNgo, rbBenhLy);
+            if (string.Equals(after, "Nghi ngờ", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            Win32Interop.ClickControlMouseAsync(rbNghiNgo);
+            Thread.Sleep(45);
+            after = ReadConclusionRadioStatus(radioGroup, rbBinhThuong, rbNghiNgo, rbBenhLy);
+            return string.Equals(after, "Nghi ngờ", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void ReturnToListTabWithoutClosingCase(IntPtr mainHwnd, int pid, List<HisControlInfo> existingControls)
+        {
+            if (!_config.AutoReturnToListEnabled || mainHwnd == IntPtr.Zero || !Win32Interop.IsWindow(mainHwnd))
+                return;
+            if (!Win32Interop.IsWindowResponsive(mainHwnd, 200) || HisQuickHistory.Win32Helper.IsUserInMenuMode(mainHwnd))
+                return;
+            try
+            {
+                List<HisControlInfo> cs = existingControls;
+                if (cs == null || cs.Count == 0)
+                    cs = Win32Interop.ScanWindowControls(mainHwnd, pid);
+
+                HisControlInfo tabNav = FindControlByName(cs, "tabNav");
+                if (tabNav != null && Win32Interop.IsWindow(tabNav.Hwnd))
+                {
+                    if (HisQuickHistory.Win32Helper.ActivateHisTabExact(tabNav.Hwnd, "DANH SÁCH", true, false))
+                    {
+                        Log("Đã tự quay về tab Danh sách (giữ nguyên ca vừa làm).");
+                        return;
+                    }
+                }
+
+                HisControlInfo btnDanhSach = FindControlByName(cs, "btnDanhSach");
+                if (btnDanhSach != null && Win32Interop.IsWindow(btnDanhSach.Hwnd) && Win32Interop.IsWindowVisible(btnDanhSach.Hwnd) && Win32Interop.IsWindowEnabled(btnDanhSach.Hwnd))
+                {
+                    Win32Interop.ClickControlAsync(btnDanhSach.Hwnd);
+                    Log("Đã bấm nút Danh sách (giữ nguyên ca vừa làm).");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("Không quay về tab Danh sách được: " + ex.Message);
+            }
         }
 
         public static bool IsStrictlyApprovedState(string approveBtnText, string approverLabelText)
