@@ -231,7 +231,7 @@ namespace HisHotkey
             Controls.Add(pnlHeader);
 
             Label lblTitle = new Label();
-            lblTitle.Text = "HIS Hotkey & Bệnh Sử Nhanh  v" + AutoUpdateManager.CurrentVersionString;
+            lblTitle.Text = "HIS Hotkey & Bệnh Sử Nhanh";
             lblTitle.Font = new Font("Segoe UI", 13.5F, FontStyle.Bold);
             lblTitle.ForeColor = Color.White;
             lblTitle.AutoSize = true;
@@ -294,6 +294,46 @@ namespace HisHotkey
             _btnTabHistory = CreateTabButton("📋 Bệnh sử nhanh (CLS)", 1);
             _btnTabHistory.Click += delegate { SelectTab(1); };
             _pnlTabBar.Controls.Add(_btnTabHistory);
+
+            // Global bottom version & update bar (always visible on both tabs without scrolling)
+            Panel pnlUpdateBar = new Panel();
+            pnlUpdateBar.Dock = DockStyle.Bottom;
+            pnlUpdateBar.Height = S(40);
+            pnlUpdateBar.Width = ClientSize.Width;
+            pnlUpdateBar.BackColor = Color.White;
+            pnlUpdateBar.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Color.FromArgb(203, 213, 225)))
+                    e.Graphics.DrawLine(pen, 0, 0, pnlUpdateBar.Width, 0);
+            };
+            pnlUpdateBar.Resize += delegate { pnlUpdateBar.Invalidate(); };
+            Controls.Add(pnlUpdateBar);
+
+            Label lblVersion = new Label();
+            lblVersion.Text = "v" + AutoUpdateManager.CurrentVersionString;
+            lblVersion.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
+            lblVersion.ForeColor = Color.FromArgb(15, 23, 42);
+            lblVersion.AutoSize = true;
+            lblVersion.Location = new Point(S(16), S(11));
+            lblVersion.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            pnlUpdateBar.Controls.Add(lblVersion);
+
+            int verRight = lblVersion.Left + Math.Max(S(44), lblVersion.PreferredWidth) + S(8);
+            _lblUpdateStatus = new Label();
+            _lblUpdateStatus.Text = "• Tự tải ngầm & áp dụng khi mở lại";
+            _lblUpdateStatus.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
+            _lblUpdateStatus.ForeColor = Color.FromArgb(100, 116, 139);
+            _lblUpdateStatus.AutoSize = false;
+            _lblUpdateStatus.AutoEllipsis = true;
+            _lblUpdateStatus.Location = new Point(verRight, S(12));
+            _lblUpdateStatus.Size = new Size(Math.Max(S(80), pnlUpdateBar.Width - verRight - S(168)), S(18));
+            _lblUpdateStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            pnlUpdateBar.Controls.Add(_lblUpdateStatus);
+
+            _btnCheckUpdate = CreateSecondaryButton("Kiểm tra cập nhật", pnlUpdateBar.Width - S(162), S(6), S(146), S(28));
+            _btnCheckUpdate.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnCheckUpdate.Click += delegate { OnUpdateActionClicked(false); };
+            pnlUpdateBar.Controls.Add(_btnCheckUpdate);
 
             // Main host container for both tab pages (Fill below tab bar)
             Panel pnlTabHost = new Panel();
@@ -645,8 +685,8 @@ namespace HisHotkey
             lblC2Note.Location = new Point(S(18), S(105));
             _cardDevice.Controls.Add(lblC2Note);
 
-            // Card 4: System, Auto-Update & Log
-            _cardSystem = CreateCard(S(16), S(510), S(532), S(184));
+            // Card 4: System & Log
+            _cardSystem = CreateCard(S(16), S(510), S(532), S(144));
             _pnlContent.Controls.Add(_cardSystem);
 
             Label lblStartup = new Label();
@@ -672,25 +712,9 @@ namespace HisHotkey
             };
             _cardSystem.Controls.Add(_tglStartup);
 
-            _lblUpdateStatus = new Label();
-            _lblUpdateStatus.Text = "Cập nhật tự động (v" + AutoUpdateManager.CurrentVersionString + "): Tự tải ngầm & áp dụng khi mở lại";
-            _lblUpdateStatus.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
-            _lblUpdateStatus.ForeColor = Color.FromArgb(100, 116, 139);
-            _lblUpdateStatus.AutoSize = false;
-            _lblUpdateStatus.AutoEllipsis = true;
-            _lblUpdateStatus.Location = new Point(S(16), S(49));
-            _lblUpdateStatus.Size = new Size(S(338), S(22));
-            _lblUpdateStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            _cardSystem.Controls.Add(_lblUpdateStatus);
-
-            _btnCheckUpdate = CreateSecondaryButton("Kiểm tra cập nhật", S(364), S(44), S(150), S(28));
-            _btnCheckUpdate.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            _btnCheckUpdate.Click += delegate { OnUpdateActionClicked(false); };
-            _cardSystem.Controls.Add(_btnCheckUpdate);
-
             _lstLog = new ListBox();
-            _lstLog.Location = new Point(S(16), S(80));
-            _lstLog.Size = new Size(S(498), S(90));
+            _lstLog.Location = new Point(S(16), S(46));
+            _lstLog.Size = new Size(S(498), S(84));
             _lstLog.IntegralHeight = false;
             _lstLog.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             _lstLog.Font = new Font("Consolas", 8.2F, FontStyle.Regular);
@@ -790,7 +814,7 @@ namespace HisHotkey
             int cardW = Math.Max(S(488), availW - margin * 2);
             int scrollX = _pnlContent.AutoScrollPosition.X;
             int scrollY = _pnlContent.AutoScrollPosition.Y;
-            int cardSystemH = Math.Max(S(184), _pnlContent.ClientSize.Height - S(510) - S(14));
+            int cardSystemH = Math.Max(S(144), _pnlContent.ClientSize.Height - S(510) - S(14));
 
             _pnlContent.SuspendLayout();
             try
@@ -1134,7 +1158,7 @@ namespace HisHotkey
             }
             if (_lblUpdateStatus != null && !_lblUpdateStatus.IsDisposed)
             {
-                _lblUpdateStatus.Text = "Đang kiểm tra phiên bản mới từ server...";
+                _lblUpdateStatus.Text = "• Đang kiểm tra phiên bản mới...";
                 _lblUpdateStatus.ForeColor = Color.FromArgb(3, 105, 161);
             }
             _updater.CheckNowAsync(true);
@@ -1165,7 +1189,7 @@ namespace HisHotkey
             {
                 if (_lblUpdateStatus != null && !_lblUpdateStatus.IsDisposed)
                 {
-                    _lblUpdateStatus.Text = "● Đã tải sẵn v" + staged.version + " — mở lại app để áp dụng";
+                    _lblUpdateStatus.Text = "• Đã tải sẵn v" + staged.version + " — mở lại app để áp dụng";
                     _lblUpdateStatus.ForeColor = Color.FromArgb(5, 150, 105);
                 }
                 if (_btnCheckUpdate != null && !_btnCheckUpdate.IsDisposed)
@@ -1236,7 +1260,7 @@ namespace HisHotkey
             if (res == null) return;
             if (!res.StagedReady && _lblUpdateStatus != null && !_lblUpdateStatus.IsDisposed && !string.IsNullOrEmpty(res.Message))
             {
-                _lblUpdateStatus.Text = res.Message;
+                _lblUpdateStatus.Text = "• " + res.Message;
                 _lblUpdateStatus.ForeColor = res.Success ? Color.FromArgb(100, 116, 139) : Color.FromArgb(220, 38, 38);
             }
         }
