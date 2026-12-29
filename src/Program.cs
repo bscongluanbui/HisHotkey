@@ -1,0 +1,1239 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace HisHotkey
+{
+    static class Program
+    {
+        private const string MutexName = "Local\\HisHotkey_SingleInstance_eHospital";
+
+        [DllImport("kernel32.dll")]
+        private static extern bool AttachConsole(int dwProcessId);
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            HisQuickHistory.Win32Helper.EnablePerMonitorDpiAwareness();
+
+            bool selfTest = false;
+            bool startMinimized = false;
+            bool skipUpdateApply = false;
+            string updatedFromVersion = null;
+
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (string.Equals(args[i], "--self-test", StringComparison.OrdinalIgnoreCase))
+                        selfTest = true;
+                    else if (string.Equals(args[i], "--minimized", StringComparison.OrdinalIgnoreCase))
+                        startMinimized = true;
+                    else if (string.Equals(args[i], "--skip-update-apply", StringComparison.OrdinalIgnoreCase))
+                        skipUpdateApply = true;
+                    else if (args[i] != null && args[i].StartsWith("--updated-from=", StringComparison.OrdinalIgnoreCase))
+                        updatedFromVersion = args[i].Substring("--updated-from=".Length).Trim();
+                }
+            }
+
+            if (selfTest)
+            {
+                return RunSelfTest();
+            }
+
+            bool createdNew = false;
+            Mutex mutex = null;
+            bool alreadyRunning = false;
+            try
+            {
+                mutex = new Mutex(true, MutexName, out createdNew);
+                if (!createdNew)
+                    alreadyRunning = true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Another instance (e.g. elevated/Admin) already holds the mutex
+                alreadyRunning = true;
+            }
+
+            try
+            {
+                if (alreadyRunning)
+                {
+                    if (!startMinimized)
+                    {
+                        Win32Interop.ShowTopMostInfo(
+                            "HIS Hotkey đã đang chạy",
+                            "Phần mềm HIS Hotkey hiện đang chạy rồi (chỉ cho phép 1 tiến trình duy nhất).\n\nNhấn OK để mở lại cửa sổ đang chạy (hoặc kiểm tra biểu tượng ở khay hệ thống góc dưới bên phải).");
+                        Win32Interop.NotifyExistingInstanceToShow();
+                    }
+                    return 0;
+                }
+
+                if (!skipUpdateApply)
+                {
+                    PendingUpdateMetadata stagedMeta;
+                    if (AutoUpdateManager.HasValidStagedUpdate(out stagedMeta))
+                    {
+                        if (mutex != null)
+                        {
+                            if (createdNew)
+                            {
+                                try { mutex.ReleaseMutex(); } catch { }
+                            }
+                            mutex.Dispose();
+                            mutex = null;
+                            createdNew = false;
+                        }
+                        if (AutoUpdateManager.TryApplyStagedUpdateAndRelaunch(args))
+                        {
+                            return 0;
+                        }
+                        try
+                        {
+                            mutex = new Mutex(true, MutexName, out createdNew);
+                        }
+                        catch { }
+                    }
+                }
+                AutoUpdateManager.CleanupOldBackupExeAsync();
+
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate
+                {
+                    try { WindowCloakManager.UninstallHook(); } catch { }
+                    try { Win32Interop.CleanupRemoteBuffers(); } catch { }
+                    try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+                };
+                AppDomain.CurrentDomain.UnhandledException += delegate
+                {
+                    try { WindowCloakManager.UninstallHook(); } catch { }
+                    try { Win32Interop.CleanupRemoteBuffers(); } catch { }
+                    try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+                };
+                AppDomain.CurrentDomain.ProcessExit += delegate
+                {
+                    try { WindowCloakManager.UninstallHook(); } catch { }
+                    try { Win32Interop.CleanupRemoteBuffers(); } catch { }
+                    try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+                };
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                AppConfig cfg = AppConfig.Load();
+                Application.Run(new MainForm(cfg, startMinimized, updatedFromVersion));
+                if (mutex != null) GC.KeepAlive(mutex);
+            }
+            finally
+            {
+                if (mutex != null)
+                {
+                    if (createdNew)
+                    {
+                        try { mutex.ReleaseMutex(); } catch { }
+                    }
+                    mutex.Dispose();
+                }
+            }
+
+            if (AutoUpdateManager.RestartRequestedForUpdate)
+            {
+                AutoUpdateManager.TryApplyStagedUpdateAndRelaunch(AutoUpdateManager.RestartArgs);
+            }
+            return 0;
+        }
+
+        private class MockDevice
+        {
+            public int Id { get; set; }
+            public string Name { get; set; }
+        }
+
+        private static int RunSelfTest()
+        {
+            StringBuilder report = new StringBuilder();
+            bool allPassed = true;
+
+            try
+            {
+                // 1. Non-destructive READ-ONLY test against live eHospital
+                report.AppendLine("=== 1. LIVE eHospital READ-ONLY SCAN ===");
+                AppConfig cfg = new AppConfig();
+                HisAutomationEngine engine = new HisAutomationEngine(cfg);
+                List<HisWindowSummary> wins = engine.InspectLiveWindowsReadOnly();
+                report.AppendLine("Live HIS windows detected: " + wins.Count);
+                if (wins.Count == 0)
+                {
+                    report.AppendLine("[WARN] No live eHospital window found (maybe closed).");
+                }
+                else
+                {
+                    bool foundCore = false;
+                    for (int i = 0; i < wins.Count; i++)
+                    {
+                        HisWindowSummary w = wins[i];
+                        report.AppendLine("  PID=" + w.Pid + " Title='" + w.Title + "' Patient='" + w.PatientCode + "' Order='" + w.OrderCode + "'");
+                        report.AppendLine("  ApproveBtn='" + w.ApproveButtonText + "' IsApproved=" + w.IsApproved + " HasSave=" + w.HasSaveButton + " HasView=" + w.HasViewButton + " HasDate=" + w.HasDateEntry + " HasDevice=" + w.HasDeviceCombo + " DeviceCount=" + w.DeviceCount);
+                        if (w.HasSaveButton && w.HasDateEntry && w.HasDeviceCombo && w.HasViewButton && w.DeviceCount > 0)
+                            foundCore = true;
+                    }
+                    if (!foundCore)
+                    {
+                        report.AppendLine("[FAIL] Live HIS window missing expected controls or device list.");
+                        allPassed = false;
+                    }
+                    else
+                    {
+                        report.AppendLine("[PASS] Live eHospital controls & device list read accurately (read-only).");
+                    }
+
+                    List<string> devices = engine.RefreshDevicesNow(false);
+                    report.AppendLine("Live devices fetched (" + devices.Count + "):");
+                    for (int i = 0; i < devices.Count; i++)
+                        report.AppendLine("  [" + i + "] " + devices[i]);
+                }
+
+                // 2. Write/click tests on an in-process mock WinForms form
+                report.AppendLine("=== 2. MOCK WINFORMS AUTOMATION TESTS ===");
+                bool dateOk = false;
+                bool comboOk = false;
+                bool clickOk = false;
+                bool comboCommitted = false;
+                bool comboChanged = false;
+                bool dateValidated = false;
+                string newDateActual = "";
+                object selectedValueActual = null;
+
+                using (Form mock = new Form())
+                {
+                    mock.Text = "MockHIS";
+                    mock.Size = new System.Drawing.Size(420, 260);
+                    mock.StartPosition = FormStartPosition.Manual;
+                    mock.Location = new System.Drawing.Point(-2000, -2000);
+
+                    Panel pnlDate = new Panel();
+                    pnlDate.Name = "datNGAYKHOADULIEU";
+                    pnlDate.Location = new System.Drawing.Point(10, 10);
+                    pnlDate.Size = new System.Drawing.Size(180, 30);
+                    mock.Controls.Add(pnlDate);
+
+                    MaskedTextBox dateEntry = new MaskedTextBox("00/00/0000 00:00:00");
+                    dateEntry.Name = "dateEntry";
+                    dateEntry.Text = "22/12/2026 11:29:07";
+                    dateEntry.Dock = DockStyle.Fill;
+                    dateEntry.Validated += delegate { dateValidated = true; };
+                    pnlDate.Controls.Add(dateEntry);
+
+                    ComboBox cbo = new ComboBox();
+                    cbo.Name = "cboThietBiA";
+                    cbo.Location = new System.Drawing.Point(10, 60);
+                    cbo.Size = new System.Drawing.Size(300, 26);
+                    List<MockDevice> mockData = new List<MockDevice>();
+                    mockData.Add(new MockDevice { Id = 1, Name = "LOGIQ P3 -Máy siêu âm màu 3 đầu dò" });
+                    mockData.Add(new MockDevice { Id = 2, Name = "Xario 100 - Máy siêu âm 3 đầu dò" });
+                    mockData.Add(new MockDevice { Id = 3, Name = "Máy SA  XT Versana Active GE" });
+                    cbo.DisplayMember = "Name";
+                    cbo.ValueMember = "Id";
+                    cbo.DataSource = mockData;
+                    cbo.SelectedIndex = -1;
+                    cbo.SelectionChangeCommitted += delegate { comboCommitted = true; };
+                    cbo.SelectedIndexChanged += delegate { comboChanged = true; };
+                    mock.Controls.Add(cbo);
+
+                    Button btn = new Button();
+                    btn.Name = "LOGT_btnKhoa";
+                    btn.Text = "Duyệt";
+                    btn.FlatStyle = FlatStyle.Flat;
+                    btn.Location = new System.Drawing.Point(10, 110);
+                    btn.Size = new System.Drawing.Size(100, 36);
+                    btn.Click += delegate { clickOk = true; };
+                    mock.Controls.Add(btn);
+
+                    mock.Show();
+                    Application.DoEvents();
+
+                    // Test 2a: Date increment +1 min
+                    string oldVal, newVal;
+                    bool incRet = Win32Interop.TryIncrementApprovalMinute(dateEntry.Handle, btn.Handle, out oldVal, out newVal);
+                    Application.DoEvents();
+                    newDateActual = dateEntry.Text;
+                    dateOk = incRet && newDateActual == "22/12/2026 11:30:07";
+                    report.AppendLine((dateOk ? "[PASS]" : "[FAIL]") + " Date +1 min: '" + oldVal + "' -> '" + newDateActual + "' (Validated=" + dateValidated + ")");
+                    if (!dateOk) allPassed = false;
+
+                    // Test 2b: Bound ComboBox selection
+                    bool selRet = Win32Interop.SelectComboItem(cbo.Handle, 2);
+                    Application.DoEvents();
+                    selectedValueActual = cbo.SelectedValue;
+                    comboOk = selRet && cbo.SelectedIndex == 2 && selectedValueActual != null && (int)selectedValueActual == 3 && comboChanged && comboCommitted;
+                    report.AppendLine((comboOk ? "[PASS]" : "[FAIL]") + " Bound ComboBox: Idx=" + cbo.SelectedIndex + " SelectedValue=" + selectedValueActual + " Changed=" + comboChanged + " Committed=" + comboCommitted);
+                    if (!comboOk) allPassed = false;
+
+                    // Test 2c: Flat button click async
+                    Win32Interop.ClickControlAsync(btn.Handle);
+                    for (int k = 0; k < 20; k++)
+                    {
+                        Thread.Sleep(15);
+                        Application.DoEvents();
+                        if (clickOk) break;
+                    }
+                    report.AppendLine((clickOk ? "[PASS]" : "[FAIL]") + " Flat Button BM_CLICK async: Clicked=" + clickOk);
+                    if (!clickOk) allPassed = false;
+
+                    mock.Close();
+                }
+
+                // Test 2d: Stealth Cloaking (Fast mode) on Maximized popup keeps window layered zero-alpha yet visible & clickable
+                using (Form popup = new Form())
+                {
+                    popup.Text = "MockReviewPopup";
+                    popup.WindowState = FormWindowState.Maximized;
+
+                    bool cloakedBtnClicked = false;
+                    Button btnSign = new Button();
+                    btnSign.Name = "BTNKYSOVAIN";
+                    btnSign.Text = "Ký số và in";
+                    btnSign.FlatStyle = FlatStyle.Flat;
+                    btnSign.Location = new System.Drawing.Point(20, 20);
+                    btnSign.Size = new System.Drawing.Size(120, 34);
+                    btnSign.Click += delegate { cloakedBtnClicked = true; };
+                    popup.Controls.Add(btnSign);
+
+                    popup.Show();
+                    Application.DoEvents();
+
+                    bool cloakRet = WindowCloakManager.CloakWindow(popup.Handle);
+                    Application.DoEvents();
+                    int exAfterCloak = Win32Interop.GetWindowLong(popup.Handle, Win32Interop.GWL_EXSTYLE);
+                    bool isLayered = (exAfterCloak & Win32Interop.WS_EX_LAYERED) != 0;
+                    bool stillVis = Win32Interop.IsWindowVisible(popup.Handle);
+
+                    Win32Interop.ClickControlAsync(btnSign.Handle);
+                    for (int k = 0; k < 20; k++)
+                    {
+                        Thread.Sleep(15);
+                        Application.DoEvents();
+                        if (cloakedBtnClicked) break;
+                    }
+
+                    WindowCloakManager.UncloakWindow(popup.Handle);
+                    Application.DoEvents();
+                    int exAfterUncloak = Win32Interop.GetWindowLong(popup.Handle, Win32Interop.GWL_EXSTYLE);
+                    bool restoredOk = (exAfterUncloak & Win32Interop.WS_EX_TOOLWINDOW) == 0;
+
+                    bool cloakOk = cloakRet && isLayered && stillVis && cloakedBtnClicked && restoredOk;
+                    report.AppendLine((cloakOk ? "[PASS]" : "[FAIL]") + " Fast Mode Layered Cloak: Alpha=" + cloakRet + " Layered=" + isLayered + " Vis=" + stillVis + " Clicked=" + cloakedBtnClicked + " Restored=" + restoredOk);
+                    if (!cloakOk) allPassed = false;
+
+                    popup.Close();
+                }
+
+                // 3. Test Config save/load & Hotkey formatting
+                string fmt1 = AppConfig.FormatHotkey(Keys.Control, Keys.D1);
+                string fmt2 = AppConfig.FormatHotkey(Keys.Control, Keys.D2);
+                bool fmtOk = (fmt1 == "Ctrl + 1" && fmt2 == "Ctrl + 2");
+                report.AppendLine((fmtOk ? "[PASS]" : "[FAIL]") + " Hotkey format: '" + fmt1 + "', '" + fmt2 + "'");
+                if (!fmtOk) allPassed = false;
+
+                // Test 2e: Single-instance mutex rejects duplicate acquisition
+                bool m1Created = false;
+                bool m2Created = false;
+                string testMutexName = "Local\\HisHotkey_SelfTest_" + Guid.NewGuid().ToString("N");
+                using (Mutex m1 = new Mutex(true, testMutexName, out m1Created))
+                {
+                    using (Mutex m2 = new Mutex(true, testMutexName, out m2Created))
+                    {
+                        bool singleOk = m1Created && !m2Created;
+                        report.AppendLine((singleOk ? "[PASS]" : "[FAIL]") + " Single-instance mutex: FirstCreated=" + m1Created + " SecondCreated=" + m2Created);
+                        if (!singleOk) allPassed = false;
+                    }
+                    if (m1Created)
+                    {
+                        try { m1.ReleaseMutex(); } catch { }
+                    }
+                }
+
+                // Test 2f: CommitFocusedEditor triggers LostFocus before BM_CLICK so model receives edited text
+                using (Form mockEditorForm = new Form())
+                {
+                    mockEditorForm.Text = "MockEditorHIS";
+                    mockEditorForm.Size = new System.Drawing.Size(420, 220);
+                    mockEditorForm.StartPosition = FormStartPosition.Manual;
+                    mockEditorForm.Location = new System.Drawing.Point(-2000, -2000);
+
+                    string modelMota = "FORM_MAU_BAN_DAU";
+                    string savedMota = "";
+                    bool lostFocusFired = false;
+
+                    RichTextBox editor = new RichTextBox();
+                    editor.Name = "richTextEntryControl1";
+                    editor.Location = new System.Drawing.Point(10, 10);
+                    editor.Size = new System.Drawing.Size(380, 90);
+                    editor.Text = modelMota;
+                    editor.LostFocus += delegate
+                    {
+                        lostFocusFired = true;
+                        modelMota = editor.Text;
+                    };
+                    mockEditorForm.Controls.Add(editor);
+
+                    Button btnLuu = new Button();
+                    btnLuu.Name = "LOGT_btnLuu";
+                    btnLuu.Text = "Lưu";
+                    btnLuu.FlatStyle = FlatStyle.Flat;
+                    btnLuu.Location = new System.Drawing.Point(10, 115);
+                    btnLuu.Size = new System.Drawing.Size(100, 34);
+                    btnLuu.Click += delegate
+                    {
+                        savedMota = modelMota;
+                    };
+                    mockEditorForm.Controls.Add(btnLuu);
+
+                    mockEditorForm.Show();
+                    mockEditorForm.Activate();
+                    editor.Focus();
+                    Application.DoEvents();
+
+                    // Simulate user typing new findings while focus stays in editor
+                    editor.Text = "KET_QUA_MOI_DA_DANH";
+                    Application.DoEvents();
+
+                    IntPtr mockHandle = mockEditorForm.Handle;
+                    IntPtr btnLuuHandle = btnLuu.Handle;
+                    bool commitDone = false;
+                    bool commitRet = false;
+                    Thread bgThread = new Thread(delegate()
+                    {
+                        commitRet = Win32Interop.CommitFocusedEditor(mockHandle, btnLuuHandle, 25);
+                        commitDone = true;
+                    });
+                    bgThread.IsBackground = true;
+                    bgThread.Start();
+
+                    for (int k = 0; k < 60; k++)
+                    {
+                        Thread.Sleep(15);
+                        Application.DoEvents();
+                        if (commitDone) break;
+                    }
+
+                    Win32Interop.ClickControlAsync(btnLuuHandle);
+                    for (int k = 0; k < 20; k++)
+                    {
+                        Thread.Sleep(15);
+                        Application.DoEvents();
+                        if (savedMota.Length > 0) break;
+                    }
+
+                    bool commitOk = commitDone && commitRet && lostFocusFired && savedMota == "KET_QUA_MOI_DA_DANH";
+                    report.AppendLine((commitOk ? "[PASS]" : "[FAIL]") + " CommitFocusedEditor LostFocus before BM_CLICK: Commit=" + commitRet + " LostFocus=" + lostFocusFired + " Saved='" + savedMota + "'");
+                    if (!commitOk) allPassed = false;
+
+                    mockEditorForm.Close();
+                }
+
+                // Test 2g: SaveAssistEnabled default & JSON roundtrip
+                AppConfig defaultCfg = new AppConfig();
+                bool defaultSaOk = defaultCfg.SaveAssistEnabled;
+                System.Web.Script.Serialization.JavaScriptSerializer ser = new System.Web.Script.Serialization.JavaScriptSerializer();
+                defaultCfg.SaveAssistEnabled = false;
+                string jsonStr = ser.Serialize(defaultCfg);
+                AppConfig loadedCfg = ser.Deserialize<AppConfig>(jsonStr);
+                bool roundtripSaOk = (loadedCfg != null && !loadedCfg.SaveAssistEnabled);
+                AppConfig legacyCfg = ser.Deserialize<AppConfig>("{\"MasterEnabled\":true,\"HotkeyEnabled\":true}");
+                bool legacySaOk = (legacyCfg != null && legacyCfg.SaveAssistEnabled);
+                bool saConfigOk = defaultSaOk && roundtripSaOk && legacySaOk;
+                report.AppendLine((saConfigOk ? "[PASS]" : "[FAIL]") + " SaveAssistEnabled config: Default=" + defaultSaOk + " RoundtripFalse=" + roundtripSaOk + " LegacyDefaultTrue=" + legacySaOk);
+                if (!saConfigOk) allPassed = false;
+
+                int currentPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+
+                // Test 2h: WindowCloakManager skips hidden & tiny windows and always restores live cloaked windows on EndSession(pid, false)
+                using (Form hiddenForm = new Form())
+                using (Form tinyForm = new Form())
+                using (Form liveModal = new Form())
+                {
+                    hiddenForm.Size = new System.Drawing.Size(200, 150);
+                    hiddenForm.CreateControl();
+                    IntPtr hiddenHandle = hiddenForm.Handle;
+                    bool cloakHidden = WindowCloakManager.CloakWindow(hiddenHandle);
+
+                    tinyForm.FormBorderStyle = FormBorderStyle.None;
+                    tinyForm.StartPosition = FormStartPosition.Manual;
+                    tinyForm.Location = new System.Drawing.Point(-2000, -2000);
+                    tinyForm.Show();
+                    tinyForm.Size = new System.Drawing.Size(16, 16);
+                    Application.DoEvents();
+                    Win32Interop.RECT tinyRc;
+                    Win32Interop.GetWindowRect(tinyForm.Handle, out tinyRc);
+                    bool cloakTiny = WindowCloakManager.CloakWindow(tinyForm.Handle);
+
+                    liveModal.Text = "MockLiveModal";
+                    liveModal.StartPosition = FormStartPosition.Manual;
+                    liveModal.Location = new System.Drawing.Point(100, 100);
+                    liveModal.Size = new System.Drawing.Size(260, 180);
+                    liveModal.Show();
+                    Application.DoEvents();
+
+                    WindowCloakManager.BeginSession(currentPid, IntPtr.Zero, new IntPtr[] { tinyForm.Handle });
+                    WindowCloakManager.SweepPid(currentPid);
+                    Application.DoEvents();
+                    int exWhileCloaked = Win32Interop.GetWindowLong(liveModal.Handle, Win32Interop.GWL_EXSTYLE);
+                    bool modalWasCloaked = (exWhileCloaked & Win32Interop.WS_EX_LAYERED) != 0 && (exWhileCloaked & Win32Interop.WS_EX_TOOLWINDOW) != 0;
+
+                    // EndSession with uncloakRemaining=false MUST still restore any still-visible modal popup
+                    WindowCloakManager.EndSession(currentPid, false);
+                    Application.DoEvents();
+                    int exAfterEnd = Win32Interop.GetWindowLong(liveModal.Handle, Win32Interop.GWL_EXSTYLE);
+                    bool modalRestored = (exAfterEnd & Win32Interop.WS_EX_TOOLWINDOW) == 0;
+
+                    bool test2hOk = !cloakHidden && !cloakTiny && modalWasCloaked && modalRestored;
+                    report.AppendLine((test2hOk ? "[PASS]" : "[FAIL]") + " Cloak safety: SkipHidden=" + (!cloakHidden) + " SkipTiny(" + tinyRc.Width + "x" + tinyRc.Height + ")=" + (!cloakTiny) + " Cloaked=" + modalWasCloaked + " AlwaysRestored=" + modalRestored);
+                    if (!test2hOk) allPassed = false;
+
+                    tinyForm.Close();
+                    liveModal.Close();
+                }
+
+                // Test 2i: Stress 10 rapid BeginSession + EndSession cycles without ObjectDisposedException
+                bool stressOk = true;
+                try
+                {
+                    for (int iter = 0; iter < 10; iter++)
+                    {
+                        WindowCloakManager.BeginSession(currentPid, IntPtr.Zero, null);
+                        Thread.Sleep(5);
+                        WindowCloakManager.EndSession(currentPid, true);
+                    }
+                }
+                catch (Exception exStress)
+                {
+                    stressOk = false;
+                    report.AppendLine("  Stress exception: " + exStress.Message);
+                }
+                report.AppendLine((stressOk ? "[PASS]" : "[FAIL]") + " Cloak session stress (10x Begin/End): Ok=" + stressOk);
+                if (!stressOk) allPassed = false;
+
+                // Test 2j: QueryFullProcessImageName, ScanWindowControls maxControls limit, CleanupRemoteBuffers
+                string selfImg = Win32Interop.GetProcessImagePathFast(currentPid);
+                bool imgOk = !string.IsNullOrEmpty(selfImg) && selfImg.EndsWith("HisHotkey.exe", StringComparison.OrdinalIgnoreCase);
+                bool limitOk = false;
+                using (Form limitForm = new Form())
+                {
+                    limitForm.StartPosition = FormStartPosition.Manual;
+                    limitForm.Location = new System.Drawing.Point(-2000, -2000);
+                    limitForm.Size = new System.Drawing.Size(300, 200);
+                    for (int b = 0; b < 5; b++)
+                    {
+                        Button bt = new Button();
+                        bt.Name = "btn" + b;
+                        bt.Text = "B" + b;
+                        bt.Location = new System.Drawing.Point(10, 10 + b * 28);
+                        limitForm.Controls.Add(bt);
+                    }
+                    limitForm.Show();
+                    Application.DoEvents();
+                    List<HisControlInfo> capped = Win32Interop.ScanWindowControls(limitForm.Handle, currentPid, 2);
+                    List<HisControlInfo> full = Win32Interop.ScanWindowControls(limitForm.Handle, currentPid);
+                    limitOk = (capped.Count <= 2 && full.Count >= 5);
+                    limitForm.Close();
+                }
+                bool cleanupOk = true;
+                try { Win32Interop.CleanupRemoteBuffers(); } catch { cleanupOk = false; }
+                bool test2jOk = imgOk && limitOk && cleanupOk;
+                report.AppendLine((test2jOk ? "[PASS]" : "[FAIL]") + " Fast image path & Scan cap & Cleanup: Img=" + imgOk + " CapOk=" + limitOk + " Cleanup=" + cleanupOk);
+                if (!test2jOk) allPassed = false;
+
+                // Test 2k: F3 Keep-Popup hotkey default, formatting, JSON roundtrip, and legacy fallback
+                AppConfig kpDefault = new AppConfig();
+                bool kpDefOk = (kpDefault.HotkeySignKeepPopupKey == (int)Keys.F3 && kpDefault.HotkeySignKeepPopupModifiers == (int)Keys.None);
+                string kpFmt = AppConfig.FormatHotkey((Keys)kpDefault.HotkeySignKeepPopupModifiers, (Keys)kpDefault.HotkeySignKeepPopupKey);
+                bool kpFmtOk = (kpFmt == "F3");
+                kpDefault.HotkeySignKeepPopupKey = (int)Keys.F4;
+                kpDefault.HotkeySignKeepPopupModifiers = (int)Keys.Alt;
+                AppConfig kpRoundtrip = ser.Deserialize<AppConfig>(ser.Serialize(kpDefault));
+                bool kpRtOk = (kpRoundtrip != null && kpRoundtrip.HotkeySignKeepPopupKey == (int)Keys.F4 && kpRoundtrip.HotkeySignKeepPopupModifiers == (int)Keys.Alt);
+                AppConfig kpLegacy = ser.Deserialize<AppConfig>("{\"MasterEnabled\":true,\"HotkeyEnabled\":true}");
+                bool kpLegOk = (kpLegacy != null && kpLegacy.HotkeySignKeepPopupKey == (int)Keys.F3 && kpLegacy.HotkeySignKeepPopupModifiers == (int)Keys.None);
+                bool test2kOk = kpDefOk && kpFmtOk && kpRtOk && kpLegOk;
+                report.AppendLine((test2kOk ? "[PASS]" : "[FAIL]") + " KeepPopup hotkey (F3): Default=" + kpDefOk + " Fmt='" + kpFmt + "' Roundtrip=" + kpRtOk + " LegacyDefaultF3=" + kpLegOk);
+                if (!test2kOk) allPassed = false;
+
+                // Test 2l: Multi-tab visible-control preference in FindDeviceCombo and FindControlByName
+                using (Form tabForm = new Form())
+                {
+                    tabForm.StartPosition = FormStartPosition.Manual;
+                    tabForm.Location = new System.Drawing.Point(-2000, -2000);
+                    tabForm.Size = new System.Drawing.Size(360, 220);
+
+                    ComboBox hiddenCbo = new ComboBox();
+                    hiddenCbo.Name = "cboThietBiA";
+                    hiddenCbo.Location = new System.Drawing.Point(10, 10);
+                    hiddenCbo.Visible = false;
+                    tabForm.Controls.Add(hiddenCbo);
+
+                    TextBox hiddenEntry = new TextBox();
+                    hiddenEntry.Name = "Entry";
+                    hiddenEntry.Location = new System.Drawing.Point(10, 45);
+                    hiddenEntry.Visible = false;
+                    tabForm.Controls.Add(hiddenEntry);
+
+                    ComboBox visibleCbo = new ComboBox();
+                    visibleCbo.Name = "cboThietBiA";
+                    visibleCbo.Location = new System.Drawing.Point(10, 80);
+                    visibleCbo.Visible = true;
+                    tabForm.Controls.Add(visibleCbo);
+
+                    TextBox visibleEntry = new TextBox();
+                    visibleEntry.Name = "Entry";
+                    visibleEntry.Location = new System.Drawing.Point(10, 115);
+                    visibleEntry.Visible = true;
+                    tabForm.Controls.Add(visibleEntry);
+
+                    tabForm.Show();
+                    Application.DoEvents();
+
+                    List<HisControlInfo> tabCtrls = Win32Interop.ScanWindowControls(tabForm.Handle, currentPid);
+                    HisControlInfo pickedCbo = HisAutomationEngine.FindDeviceCombo(tabCtrls);
+                    HisControlInfo pickedEntry = HisAutomationEngine.FindControlByName(tabCtrls, "Entry");
+                    bool test2lOk = (pickedCbo != null && pickedCbo.Hwnd == visibleCbo.Handle &&
+                                     pickedEntry != null && pickedEntry.Hwnd == visibleEntry.Handle);
+                    report.AppendLine((test2lOk ? "[PASS]" : "[FAIL]") + " Multi-tab visible preference: CboMatch=" + (pickedCbo != null && pickedCbo.Hwnd == visibleCbo.Handle) + " EntryMatch=" + (pickedEntry != null && pickedEntry.Hwnd == visibleEntry.Handle));
+                    if (!test2lOk) allPassed = false;
+
+                    tabForm.Close();
+                }
+
+                // Test 2m: TryGetComboSelectedIndex & ReadComboItems safety
+                using (Form cboTestForm = new Form())
+                {
+                    cboTestForm.StartPosition = FormStartPosition.Manual;
+                    cboTestForm.Location = new System.Drawing.Point(-2000, -2000);
+                    cboTestForm.Size = new System.Drawing.Size(300, 120);
+
+                    ComboBox cb = new ComboBox();
+                    cb.Items.Add("Dev A");
+                    cb.Items.Add("Dev B");
+                    cb.Location = new System.Drawing.Point(10, 10);
+                    cboTestForm.Controls.Add(cb);
+                    cboTestForm.Show();
+                    cb.SelectedIndex = 1;
+                    Application.DoEvents();
+
+                    int validIdx;
+                    bool validOk = Win32Interop.TryGetComboSelectedIndex(cb.Handle, out validIdx) && validIdx == 1;
+                    int invalidIdx;
+                    bool invalidOk = !Win32Interop.TryGetComboSelectedIndex(IntPtr.Zero, out invalidIdx) && invalidIdx == -1;
+                    List<string> readItems = Win32Interop.ReadComboItems(cb.Handle);
+                    bool test2mOk = validOk && invalidOk && readItems.Count == 2;
+                    report.AppendLine((test2mOk ? "[PASS]" : "[FAIL]") + " Combo safety: ValidIdx=" + validOk + " InvalidReturnsFalse=" + invalidOk + " Items=" + readItems.Count);
+                    if (!test2mOk) allPassed = false;
+
+                    cboTestForm.Close();
+                }
+
+                // Test 2n: EnsureEditorCommitted and ClickControlMouseAsync fallback fire LostFocus before Click
+                using (Form fbForm = new Form())
+                {
+                    fbForm.Text = "MockFallbackHIS";
+                    fbForm.StartPosition = FormStartPosition.Manual;
+                    fbForm.Location = new System.Drawing.Point(-2000, -2000);
+                    fbForm.Size = new System.Drawing.Size(420, 220);
+
+                    string modelText = "MAU_BAN_DAU";
+                    string savedText = "";
+                    bool lostFired = false;
+
+                    RichTextBox fbEditor = new RichTextBox();
+                    fbEditor.Name = "richTextEntryControl1";
+                    fbEditor.Location = new System.Drawing.Point(10, 10);
+                    fbEditor.Size = new System.Drawing.Size(380, 90);
+                    fbEditor.Text = modelText;
+                    fbEditor.LostFocus += delegate
+                    {
+                        lostFired = true;
+                        modelText = fbEditor.Text;
+                    };
+                    fbForm.Controls.Add(fbEditor);
+
+                    Button fbBtn = new Button();
+                    fbBtn.Name = "LOGT_btnLuu";
+                    fbBtn.Text = "Lưu";
+                    fbBtn.FlatStyle = FlatStyle.Flat;
+                    fbBtn.Location = new System.Drawing.Point(10, 115);
+                    fbBtn.Size = new System.Drawing.Size(100, 34);
+                    fbBtn.Click += delegate
+                    {
+                        savedText = modelText;
+                    };
+                    fbForm.Controls.Add(fbBtn);
+
+                    fbForm.Show();
+                    fbForm.Activate();
+                    fbEditor.Focus();
+                    Application.DoEvents();
+
+                    fbEditor.Text = "KET_QUA_FALLBACK_MOUSE";
+                    Application.DoEvents();
+
+                    Win32Interop.ClickControlMouseAsync(fbBtn.Handle);
+                    for (int k = 0; k < 25; k++)
+                    {
+                        Thread.Sleep(15);
+                        Application.DoEvents();
+                        if (savedText.Length > 0) break;
+                    }
+
+                    bool ensureOk = Win32Interop.EnsureEditorCommitted(fbForm.Handle, fbBtn.Handle, 10);
+                    bool test2nOk = lostFired && savedText == "KET_QUA_FALLBACK_MOUSE" && ensureOk;
+                    report.AppendLine((test2nOk ? "[PASS]" : "[FAIL]") + " Editor fallback mouse click & EnsureEditorCommitted: LostFocus=" + lostFired + " Saved='" + savedText + "' EnsureOk=" + ensureOk);
+                    if (!test2nOk) allPassed = false;
+
+                    fbForm.Close();
+                }
+
+                // 4. Integrated Quick History tests
+                report.AppendLine("=== 4. INTEGRATED QUICK HISTORY TESTS ===");
+                report.AppendLine("  SystemDpiScale=" + HisQuickHistory.Win32Helper.GetSystemDpiScale());
+
+                HisQuickHistory.HistoryConfig qOrig = new HisQuickHistory.HistoryConfig
+                {
+                    DisplayMode = HisQuickHistory.HistoryDisplayMode.Collapsed,
+                    BackdropStyle = HisQuickHistory.OverlayBackdropStyle.Transparent,
+                    BackgroundOpacityPercent = 18,
+                    HoverOpacityPercent = 90,
+                    EnableSieuAm = true,
+                    EnableXQuang = true,
+                    EnableCT = true,
+                    EnableMRI = true,
+                    ExcludeCurrentExam = true
+                };
+                HisQuickHistory.HistoryConfig qBack = HisQuickHistory.HistoryConfig.Deserialize(qOrig.Serialize());
+                bool qCfgOk = qBack.DisplayMode == HisQuickHistory.HistoryDisplayMode.Collapsed &&
+                              qBack.BackgroundOpacityPercent == 18 &&
+                              qBack.ExcludeCurrentExam;
+                report.AppendLine((qCfgOk ? "[PASS]" : "[FAIL]") + " QuickHistory HistoryConfig JSON roundtrip");
+                if (!qCfgOk) allPassed = false;
+
+                List<HisQuickHistory.CdhaRecord> qList = new List<HisQuickHistory.CdhaRecord>
+                {
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm Doppler động mạch cảnh", Conclusion = "", ApproveTimeRaw = "", RequestDateRaw = "12/28/2026 12:00:00 AM", RequestDate = HisQuickHistory.ModalityClassifier.TryParseHisDate("12/28/2026 12:00:00 AM"), RowIndex = 1 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm ổ bụng", Conclusion = "Gan nhiễm mỡ", ApproveTimeRaw = "23/12/2026 17:59:02", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("23/12/2026 17:59:02"), DoctorName = "BS A", RowIndex = 2 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.XQuang, ServiceName = "Phổi thẳng (KTS)", Conclusion = "Bình thường", ApproveTimeRaw = "23/12/2026 17:58:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("23/12/2026 17:58:00"), RowIndex = 3 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.NoiSoi, ServiceName = "Nội soi dạ dày", Conclusion = "Viêm hang vị", ApproveTimeRaw = "22/12/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("22/12/2026 09:00:00"), RowIndex = 4 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.DienTim, ServiceName = "Đo điện tâm đồ", Conclusion = "Nhịp xoang", ApproveTimeRaw = "28/12/2026 08:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("28/12/2026 08:00:00"), RowIndex = 5 }
+                };
+                HisQuickHistory.ActiveCaseContext qCtx = new HisQuickHistory.ActiveCaseContext
+                {
+                    Modality = HisQuickHistory.ModalityGroup.SieuAmKhac,
+                    ServiceName = "Siêu âm Doppler động mạch cảnh",
+                    IsApproved = false,
+                    RequestDateText = "28/12/2026 07:50:00"
+                };
+                HisQuickHistory.HistoryBuckets qBuckets = HisQuickHistory.ModalityClassifier.BuildDisplayBuckets(qList, qCtx, true);
+                bool qFilterOk = qList[0].IsCurrentCase &&
+                                 qBuckets.PrimaryMatches.Count == 0 &&
+                                 qBuckets.RelatedUltrasound.Count == 1 &&
+                                 qBuckets.AllRecords.Count == 3;
+                report.AppendLine((qFilterOk ? "[PASS]" : "[FAIL]") + " QuickHistory filter (exclude unapproved current + exclude DienTim + separate SA subtype): Prim=" + qBuckets.PrimaryMatches.Count + " Rel=" + qBuckets.RelatedUltrasound.Count + " All=" + qBuckets.AllRecords.Count);
+                if (!qFilterOk) allPassed = false;
+
+                // Subtype priority & taxonomy tests
+                List<HisQuickHistory.CdhaRecord> usHist = new List<HisQuickHistory.CdhaRecord>
+                {
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm ổ bụng (gan mật, tụy, lách, thận, bàng quang)", Conclusion = "Gan bình thường", ApproveTimeRaw = "28/12/2026 10:43:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("28/12/2026 10:43:00"), RowIndex = 1 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm tử cung buồng trứng qua đường âm đạo", Conclusion = "Tử cung bình thường", ApproveTimeRaw = "15/08/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("15/08/2026 09:00:00"), RowIndex = 2 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm tuyến vú hai bên", Conclusion = "BIRADS 2", ApproveTimeRaw = "10/06/2026 08:30:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("10/06/2026 08:30:00"), RowIndex = 3 }
+                };
+                HisQuickHistory.ActiveCaseContext ctxBreast = new HisQuickHistory.ActiveCaseContext
+                {
+                    Modality = HisQuickHistory.ModalityGroup.SieuAmKhac,
+                    ServiceName = "Siêu âm tuyến vú hai bên",
+                    IsApproved = false,
+                    RequestDateText = "28/12/2026 11:00:00"
+                };
+                HisQuickHistory.HistoryBuckets bBreast = HisQuickHistory.ModalityClassifier.BuildDisplayBuckets(usHist, ctxBreast, true);
+                bool breastOk = bBreast.PrimaryMatches.Count == 1 &&
+                                bBreast.PrimaryMatches[0].ShortDateText == "10/06/2026" &&
+                                bBreast.RelatedUltrasound.Count == 2 &&
+                                bBreast.RelatedUltrasound[0].ShortDateText == "28/12/2026" &&
+                                bBreast.RelatedUltrasound[1].ShortDateText == "15/08/2026" &&
+                                HisQuickHistory.ModalityClassifier.GetContextBadge(ctxBreast) == "SA tuyến vú";
+                report.AppendLine((breastOk ? "[PASS]" : "[FAIL]") + " Subtype priority: SA tuyen vu prioritizes older SA tuyen vu over newer SA bung (Badge=" + HisQuickHistory.ModalityClassifier.GetContextBadge(ctxBreast) + ")");
+                if (!breastOk) allPassed = false;
+
+                // Abdomen matches both ổ bụng and hệ tiết niệu; excludes vú and đầu dò
+                List<HisQuickHistory.CdhaRecord> abdHist = new List<HisQuickHistory.CdhaRecord>
+                {
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm hệ tiết niệu", Conclusion = "Thận bình thường", ApproveTimeRaw = "01/11/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("01/11/2026 09:00:00"), RowIndex = 1 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm màu (bụng: u, sỏi, nang...)", Conclusion = "Gan nhiễm mỡ", ApproveTimeRaw = "05/09/2026 08:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("05/09/2026 08:00:00"), RowIndex = 2 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm tuyến vú hai bên", Conclusion = "BIRADS 1", ApproveTimeRaw = "20/12/2026 08:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("20/12/2026 08:00:00"), RowIndex = 3 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm tử cung buồng trứng qua đường âm đạo", Conclusion = "BT", ApproveTimeRaw = "21/12/2026 08:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("21/12/2026 08:00:00"), RowIndex = 4 }
+                };
+                HisQuickHistory.ActiveCaseContext ctxAbd = new HisQuickHistory.ActiveCaseContext
+                {
+                    Modality = HisQuickHistory.ModalityGroup.SieuAmKhac,
+                    ServiceName = "Siêu âm ổ bụng (gan mật, tụy, lách, thận, bàng quang)",
+                    IsApproved = false,
+                    RequestDateText = "28/12/2026 11:00:00"
+                };
+                HisQuickHistory.HistoryBuckets bAbd = HisQuickHistory.ModalityClassifier.BuildDisplayBuckets(abdHist, ctxAbd, true);
+                bool abdOk = bAbd.PrimaryMatches.Count == 2 &&
+                             bAbd.RelatedUltrasound.Count == 2 &&
+                             HisQuickHistory.ModalityClassifier.GetContextBadge(ctxAbd) == "SA bụng";
+                report.AppendLine((abdOk ? "[PASS]" : "[FAIL]") + " Subtype priority: SA bung matches bung/mau bung/tiet nieu, separates vu/dau do");
+                if (!abdOk) allPassed = false;
+
+                // All 4 OB ultrasound types grouped under SA thai vs SA dau do
+                List<HisQuickHistory.CdhaRecord> obGynHist = new List<HisQuickHistory.CdhaRecord>
+                {
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm thai (thai, nhau thai, nước ối)", Conclusion = "Thai 20 tuần", ApproveTimeRaw = "10/11/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("10/11/2026 09:00:00"), RowIndex = 1 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm Doppler thai nhi", Conclusion = "Doppler BT", ApproveTimeRaw = "11/11/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("11/11/2026 09:00:00"), RowIndex = 2 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm 3D/4D thai nhi", Conclusion = "Hình thái BT", ApproveTimeRaw = "12/11/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("12/11/2026 09:00:00"), RowIndex = 3 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm đo độ mờ da gáy", Conclusion = "NT 1.2mm", ApproveTimeRaw = "13/11/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("13/11/2026 09:00:00"), RowIndex = 4 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm tử cung buồng trứng qua đường âm đạo", Conclusion = "Tử cung BT", ApproveTimeRaw = "15/11/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("15/11/2026 09:00:00"), RowIndex = 5 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm đầu dò (đo chiều dài kênh cổ tử cung)", Conclusion = "CTC 35mm", ApproveTimeRaw = "20/11/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("20/11/2026 09:00:00"), RowIndex = 6 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm ổ bụng", Conclusion = "BT", ApproveTimeRaw = "25/11/2026 09:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("25/11/2026 09:00:00"), RowIndex = 7 }
+                };
+                HisQuickHistory.ActiveCaseContext ctxThai = new HisQuickHistory.ActiveCaseContext
+                {
+                    Modality = HisQuickHistory.ModalityGroup.SieuAmKhac,
+                    ServiceName = "Siêu âm thai (thai, nhau thai, nước ối)",
+                    IsApproved = false,
+                    RequestDateText = "28/12/2026 11:00:00"
+                };
+                HisQuickHistory.ActiveCaseContext ctxDauDo = new HisQuickHistory.ActiveCaseContext
+                {
+                    Modality = HisQuickHistory.ModalityGroup.SieuAmKhac,
+                    ServiceName = "Siêu âm tử cung buồng trứng qua đường âm đạo",
+                    IsApproved = false,
+                    RequestDateText = "28/12/2026 11:00:00"
+                };
+                HisQuickHistory.HistoryBuckets bThai = HisQuickHistory.ModalityClassifier.BuildDisplayBuckets(obGynHist, ctxThai, true);
+                HisQuickHistory.HistoryBuckets bDauDo = HisQuickHistory.ModalityClassifier.BuildDisplayBuckets(obGynHist, ctxDauDo, true);
+                bool obGynOk = bThai.PrimaryMatches.Count == 4 && bThai.RelatedUltrasound.Count == 3 &&
+                               HisQuickHistory.ModalityClassifier.GetContextBadge(ctxThai) == "SA thai" &&
+                               bDauDo.PrimaryMatches.Count == 2 && bDauDo.RelatedUltrasound.Count == 5 &&
+                               HisQuickHistory.ModalityClassifier.GetContextBadge(ctxDauDo) == "SA đầu dò";
+                report.AppendLine((obGynOk ? "[PASS]" : "[FAIL]") + " Subtype separation: SA thai (4 grouped) vs SA dau do (2 grouped)");
+                if (!obGynOk) allPassed = false;
+
+                // Vascular subtype separation: chi duoi vs mach canh vs chi tren vs FAV
+                List<HisQuickHistory.CdhaRecord> vascHist = new List<HisQuickHistory.CdhaRecord>
+                {
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm Doppler động mạch, tĩnh mạch chi dưới", Conclusion = "Suy van nhẹ", ApproveTimeRaw = "01/12/2026 08:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("01/12/2026 08:00:00"), RowIndex = 1 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm Doppler động mạch cảnh", Conclusion = "Không hẹp", ApproveTimeRaw = "10/12/2026 08:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("10/12/2026 08:00:00"), RowIndex = 2 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm Doppler mạch máu chi trên", Conclusion = "Thông thoáng", ApproveTimeRaw = "12/12/2026 08:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("12/12/2026 08:00:00"), RowIndex = 3 },
+                    new HisQuickHistory.CdhaRecord { Modality = HisQuickHistory.ModalityGroup.SieuAmKhac, ServiceName = "Siêu âm cầu nối động mạch tĩnh mạch", Conclusion = "FAV hoạt động tốt", ApproveTimeRaw = "15/12/2026 08:00:00", ApproveTime = HisQuickHistory.ModalityClassifier.TryParseHisDate("15/12/2026 08:00:00"), RowIndex = 4 }
+                };
+                HisQuickHistory.ActiveCaseContext ctxChiDuoi = new HisQuickHistory.ActiveCaseContext
+                {
+                    Modality = HisQuickHistory.ModalityGroup.SieuAmKhac,
+                    ServiceName = "Siêu âm Doppler động mạch, tĩnh mạch chi dưới",
+                    IsApproved = false,
+                    RequestDateText = "28/12/2026 11:00:00"
+                };
+                HisQuickHistory.ActiveCaseContext ctxFav = new HisQuickHistory.ActiveCaseContext
+                {
+                    Modality = HisQuickHistory.ModalityGroup.SieuAmKhac,
+                    ServiceName = "Siêu âm cầu nối động mạch tĩnh mạch",
+                    IsApproved = false,
+                    RequestDateText = "28/12/2026 11:00:00"
+                };
+                HisQuickHistory.HistoryBuckets bChiDuoi = HisQuickHistory.ModalityClassifier.BuildDisplayBuckets(vascHist, ctxChiDuoi, true);
+                HisQuickHistory.HistoryBuckets bFav = HisQuickHistory.ModalityClassifier.BuildDisplayBuckets(vascHist, ctxFav, true);
+                bool vascOk = bChiDuoi.PrimaryMatches.Count == 1 && bChiDuoi.RelatedUltrasound.Count == 3 &&
+                              HisQuickHistory.ModalityClassifier.GetContextBadge(ctxChiDuoi) == "SA MM chi dưới" &&
+                              bFav.PrimaryMatches.Count == 1 && bFav.RelatedUltrasound.Count == 3 &&
+                              HisQuickHistory.ModalityClassifier.GetContextBadge(ctxFav) == "FAV";
+                report.AppendLine((vascOk ? "[PASS]" : "[FAIL]") + " Vascular separation: chi duoi vs mach canh vs chi tren vs FAV");
+                if (!vascOk) allPassed = false;
+
+                // All 20 real hospital service names from sa.xlsx + SA tim + regressions
+                string[,] saCases = new string[,]
+                {
+                    { "Siêu âm ổ bụng (gan mật, tụy, lách, thận, bàng quang)", "obung", "SA bụng" },
+                    { "Siêu âm màu (bụng: u, sỏi, nang...)", "obung", "SA bụng" },
+                    { "Siêu âm tử cung buồng trứng qua đường âm đạo", "daudo", "SA đầu dò" },
+                    { "Siêu âm đầu dò (đo chiều dài kênh cổ tử cung)", "daudo", "SA đầu dò" },
+                    { "Siêu âm thai (thai, nhau thai, nước ối)", "thai", "SA thai" },
+                    { "Siêu âm Doppler thai nhi", "thai", "SA thai" },
+                    { "Siêu âm 3D/4D thai nhi", "thai", "SA thai" },
+                    { "Siêu âm đo độ mờ da gáy", "thai", "SA thai" },
+                    { "Siêu âm Doppler động mạch, tĩnh mạch chi dưới", "machchiduoi", "SA MM chi dưới" },
+                    { "Siêu âm Doppler mạch máu chi trên", "machchitren", "SA MM chi trên" },
+                    { "Siêu âm Doppler động mạch cảnh", "machcanh", "SA mạch cảnh" },
+                    { "Siêu âm Doppler mạch máu thận", "machmau", "SA MM" },
+                    { "Siêu âm cầu nối động mạch tĩnh mạch", "fav", "FAV" },
+                    { "Siêu âm đinh lượng xơ gan", "xogan", "SA xơ gan" },
+                    { "Siêu âm phần mềm (da, tổ chức dưới da, cơ….)", "phanmem", "SA phần mềm" },
+                    { "Siêu âm màu (phần mềm)", "phanmem", "SA phần mềm" },
+                    { "Siêu âm gân gót", "phanmem", "SA phần mềm" },
+                    { "Siêu âm tuyến giáp", "giap", "SA tuyến giáp" },
+                    { "Siêu âm màu (tuyến giáp)", "giap", "SA tuyến giáp" },
+                    { "Siêu âm tuyến vú hai bên", "vu", "SA tuyến vú" },
+                    { "Siêu âm màu tuyến vú hai bên", "vu", "SA tuyến vú" },
+                    { "Siêu âm Doppler tinh hoàn, mào tinh hoàn hai bên", "biu", "SA bìu" },
+                    { "Siêu âm màng phổi hai bên", "phoi", "SA phổi" },
+                    { "Siêu âm Doppler màu tim", "tim", "SA tim" },
+                    { "Siêu âm phần mềm cạnh cổ", "phanmem", "SA phần mềm" }
+                };
+                bool saAllOk = true;
+                for (int sc = 0; sc < saCases.GetLength(0); sc++)
+                {
+                    string svc = saCases[sc, 0];
+                    string expKey = saCases[sc, 1];
+                    string expBadge = saCases[sc, 2];
+                    HisQuickHistory.ModalityGroup mg = HisQuickHistory.ModalityClassifier.ClassifyHistoryRow("SIÊU ÂM", svc);
+                    string gotKey = HisQuickHistory.ModalityClassifier.ExtractSubOrganKey(svc);
+                    string gotBadge = HisQuickHistory.ModalityClassifier.GetSubOrganShortLabel(mg, gotKey);
+                    if (gotKey != expKey || gotBadge != expBadge)
+                    {
+                        saAllOk = false;
+                        report.AppendLine("  [MISMATCH] '" + svc + "' -> got key='" + gotKey + "' badge='" + gotBadge + "' (expected key='" + expKey + "' badge='" + expBadge + "')");
+                    }
+                }
+                report.AppendLine((saAllOk ? "[PASS]" : "[FAIL]") + " All 20 sa.xlsx services + SA tim + regressions (" + saCases.GetLength(0) + " cases)");
+                if (!saAllOk) allPassed = false;
+
+                using (HisQuickHistory.TransparentConclusionOverlay qOv = new HisQuickHistory.TransparentConclusionOverlay(new HisQuickHistory.HistoryConfig()))
+                using (System.Drawing.Bitmap bmpOv = qOv.RenderToBitmapForTest(400, 126, qOrig, vascHist[0], false))
+                {
+                    bool ovOk = bmpOv.PixelFormat == System.Drawing.Imaging.PixelFormat.Format32bppPArgb &&
+                                bmpOv.GetPixel(200, 63).A >= 6 &&
+                                bmpOv.GetPixel(0, 0).A == 0;
+                    report.AppendLine((ovOk ? "[PASS]" : "[FAIL]") + " QuickHistory transparent 32bpp PArgb overlay render");
+                    if (!ovOk) allPassed = false;
+                }
+
+                using (HisQuickHistory.HistoryDropdownPopup qDd = new HisQuickHistory.HistoryDropdownPopup())
+                {
+                    qDd.SetData(bChiDuoi, HisQuickHistory.ModalityGroup.SieuAmKhac, "SA MM chi dưới", false, bChiDuoi.PrimaryMatches[0]);
+                    using (System.Drawing.Bitmap ddBmp = qDd.RenderSnapshotForTest(520, 160))
+                    {
+                        int nonWhite = 0, darkPx = 0;
+                        for (int py = 0; py < ddBmp.Height; py++)
+                        {
+                            for (int px = 0; px < ddBmp.Width; px++)
+                            {
+                                System.Drawing.Color c = ddBmp.GetPixel(px, py);
+                                if (c.R < 245 || c.G < 245 || c.B < 245) nonWhite++;
+                                if (c.R < 90 && c.G < 90 && c.B < 110) darkPx++;
+                            }
+                        }
+                        bool ddOk = nonWhite > 5000 && darkPx > 200;
+                        report.AppendLine((ddOk ? "[PASS]" : "[FAIL]") + " QuickHistory dropdown render (SA mach mau chi duoi + FAV): nonWhite=" + nonWhite + " dark=" + darkPx);
+                        if (!ddOk) allPassed = false;
+                    }
+                }
+
+                // 5. Audit hardening & patient identity tests
+                report.AppendLine("=== 5. AUDIT HARDENING & MA Y TE IDENTITY TESTS ===");
+
+                // 5a. Strict Mã y tế + demographics verification (same-name & prefix rejections)
+                bool codeMatchOk =
+                    HisQuickHistory.ModalityClassifier.PatientCodesMatch(" 260027403 ", "260027403") &&
+                    !HisQuickHistory.ModalityClassifier.PatientCodesMatch("123456", "1234560") &&
+                    !HisQuickHistory.ModalityClassifier.PatientCodesMatch("", "260027403") &&
+                    HisQuickHistory.ModalityClassifier.ExtractBirthYear("12/04/1974") == "1974" &&
+                    HisQuickHistory.ModalityClassifier.ExtractBirthYear("1974") == "1974" &&
+                    !HisQuickHistory.ModalityClassifier.NamesMatchExact("LÊ AN", "LÊ ANH TUẤN");
+
+                HisQuickHistory.ActiveCaseContext ctxHung74 = new HisQuickHistory.ActiveCaseContext
+                {
+                    PatientCode = "26001111",
+                    PatientName = "NGUYỄN VĂN HÙNG",
+                    PatientBirthYear = "12/04/1974",
+                    PatientGender = "Nam",
+                    PatientAddress = "145/21 Điện Biên Phủ, Phường Thạnh Mỹ Tây, TP.HCM"
+                };
+                bool sameNameDiffBirthOk =
+                    !HisQuickHistory.ModalityClassifier.DemographicsMatchStrict("NGUYỄN VĂN HÙNG", "1985", "Nam", "145/21 Điện Biên Phủ, Phường Thạnh Mỹ Tây, TP.HCM", ctxHung74) &&
+                    !HisQuickHistory.ModalityClassifier.DemographicsMatchStrict("NGUYỄN VĂN HÙNG", "1974", "Nam", "99 Xô Viết Nghệ Tĩnh, Bình Thạnh", ctxHung74) &&
+                    HisQuickHistory.ModalityClassifier.DemographicsMatchStrict("NGUYỄN VĂN HÙNG", "1974", "Nam", "145/21 Điện Biên Phủ...", ctxHung74);
+
+                bool idTestOk = codeMatchOk && sameNameDiffBirthOk;
+                report.AppendLine((idTestOk ? "[PASS]" : "[FAIL]") + " Strict Ma y te & same-name demographic verification");
+                if (!idTestOk) allPassed = false;
+
+                // 5b. IsSuccessApprovalMessage regression
+                bool appMsgOk =
+                    HisAutomationEngine.IsSuccessApprovalMessage("Duyệt thành công") &&
+                    !HisAutomationEngine.IsSuccessApprovalMessage("Duyệt không thành công") &&
+                    !HisAutomationEngine.IsSuccessApprovalMessage("Lỗi: duyệt không thành công") &&
+                    !HisAutomationEngine.IsSuccessApprovalMessage("Không thể duyệt thành công lúc này");
+                report.AppendLine((appMsgOk ? "[PASS]" : "[FAIL]") + " IsSuccessApprovalMessage rejects failure text");
+                if (!appMsgOk) allPassed = false;
+
+                // 5c. Siêu âm tim thai consistency between ClassifyHistoryRow & ExtractSubOrganKey
+                HisQuickHistory.ModalityGroup ttMod = HisQuickHistory.ModalityClassifier.ClassifyHistoryRow("SIÊU ÂM", "Siêu âm tim thai");
+                string ttKey = HisQuickHistory.ModalityClassifier.ExtractSubOrganKey("Siêu âm tim thai");
+                string ttBadge = HisQuickHistory.ModalityClassifier.GetSubOrganShortLabel(ttMod, ttKey);
+                bool ttOk = (ttMod == HisQuickHistory.ModalityGroup.SieuAmKhac && ttKey == "thai" && ttBadge == "SA thai");
+                report.AppendLine((ttOk ? "[PASS]" : "[FAIL]") + " 'Siêu âm tim thai' consistency: Mod=" + ttMod + " Key=" + ttKey + " Badge=" + ttBadge);
+                if (!ttOk) allPassed = false;
+
+                // 5d. Overlay dirty-check & 50x GDI render stress (no StringFormat leak / exception)
+                bool ovStressOk = true;
+                try
+                {
+                    using (HisQuickHistory.TransparentConclusionOverlay stressOv = new HisQuickHistory.TransparentConclusionOverlay(new HisQuickHistory.HistoryConfig()))
+                    {
+                        for (int r = 0; r < 50; r++)
+                        {
+                            stressOv.SetRecord(vascHist[0], 0, 1, false, 1, "");
+                            using (System.Drawing.Bitmap sb = stressOv.RenderToBitmapForTest(380, 126, qOrig, vascHist[0], (r % 2 == 0)))
+                            {
+                                if (sb.Width != 380) ovStressOk = false;
+                            }
+                        }
+                    }
+                }
+                catch (Exception exOv)
+                {
+                    ovStressOk = false;
+                    report.AppendLine("  Overlay stress error: " + exOv.Message);
+                }
+                report.AppendLine((ovStressOk ? "[PASS]" : "[FAIL]") + " Overlay dirty-check & 50x GDI+ render stress");
+                if (!ovStressOk) allPassed = false;
+
+                // 5e. ScopedAutocompleteCloak 10x create/dispose stress + PIN/Password dialog exemption
+                bool cloakHardOk = true;
+                try
+                {
+                    HisQuickHistory.Win32Helper.RECT dummyAnchor = new HisQuickHistory.Win32Helper.RECT { Left = 100, Top = 100, Right = 220, Bottom = 126 };
+                    for (int ci = 0; ci < 10; ci++)
+                    {
+                        using (HisQuickHistory.ScopedAutocompleteCloak sc = new HisQuickHistory.ScopedAutocompleteCloak(currentPid, IntPtr.Zero, dummyAnchor))
+                        {
+                            sc.SweepNow();
+                        }
+                    }
+
+                    using (Form pinForm = new Form())
+                    {
+                        pinForm.Text = "Xác nhận thông tin";
+                        pinForm.StartPosition = FormStartPosition.Manual;
+                        pinForm.Location = new System.Drawing.Point(-2000, -2000);
+                        pinForm.Size = new System.Drawing.Size(280, 140);
+                        TextBox pwdBox = new TextBox();
+                        pwdBox.UseSystemPasswordChar = true;
+                        pwdBox.Location = new System.Drawing.Point(20, 20);
+                        pwdBox.Size = new System.Drawing.Size(200, 24);
+                        pinForm.Controls.Add(pwdBox);
+                        pinForm.Show();
+                        Application.DoEvents();
+
+                        bool detectedPin = Win32Interop.IsSensitivePinOrPasswordDialog(pinForm.Handle);
+                        bool cloakRefused = !WindowCloakManager.CloakWindow(pinForm.Handle);
+                        cloakHardOk = detectedPin && cloakRefused;
+                        pinForm.Close();
+                    }
+                }
+                catch (Exception exCl)
+                {
+                    cloakHardOk = false;
+                    report.AppendLine("  Cloak hardening error: " + exCl.Message);
+                }
+                report.AppendLine((cloakHardOk ? "[PASS]" : "[FAIL]") + " ScopedAutocompleteCloak 10x stress & ES_PASSWORD PIN dialog exemption");
+                if (!cloakHardOk) allPassed = false;
+
+                // 5f. Atomic Config Save (preserve existing user config bytes)
+                bool atomicOk = true;
+                try
+                {
+                    string cfgPath = AppConfig.ConfigPath;
+                    string hCfgPath = HisQuickHistory.HistoryConfig.ConfigPath;
+                    string bakCfg = File.Exists(cfgPath) ? File.ReadAllText(cfgPath, Encoding.UTF8) : null;
+                    string bakHCfg = File.Exists(hCfgPath) ? File.ReadAllText(hCfgPath, Encoding.UTF8) : null;
+                    try
+                    {
+                        AppConfig aTest = AppConfig.Load();
+                        aTest.Save();
+                        HisQuickHistory.HistoryConfig hTest = HisQuickHistory.HistoryConfig.Load();
+                        hTest.Save();
+                        atomicOk = File.Exists(cfgPath) && !File.Exists(cfgPath + ".tmp") &&
+                                   File.Exists(hCfgPath) && !File.Exists(hCfgPath + ".tmp");
+                    }
+                    finally
+                    {
+                        if (bakCfg != null) File.WriteAllText(cfgPath, bakCfg, Encoding.UTF8);
+                        if (bakHCfg != null) File.WriteAllText(hCfgPath, bakHCfg, Encoding.UTF8);
+                    }
+                }
+                catch (Exception exAt)
+                {
+                    atomicOk = false;
+                    report.AppendLine("  Atomic save error: " + exAt.Message);
+                }
+                report.AppendLine((atomicOk ? "[PASS]" : "[FAIL]") + " Atomic config save (no .tmp leftover)");
+                if (!atomicOk) allPassed = false;
+
+                // 5g. Strict Approval Gate before signing & fast DebounceMs defaults
+                bool gateOk =
+                    HisAutomationEngine.IsStrictlyApprovedState("Bỏ duyệt", "") &&
+                    HisAutomationEngine.IsStrictlyApprovedState("Hủy duyệt", "") &&
+                    !HisAutomationEngine.IsStrictlyApprovedState("Duyệt", "") &&
+                    !HisAutomationEngine.IsStrictlyApprovedState("Duyệt", "BS A - 29/12/2026") &&
+                    !HisAutomationEngine.IsStrictlyApprovedState("", "BS A") &&
+                    !HisAutomationEngine.IsStrictlyApprovedState("", "");
+                HisQuickHistory.HistoryConfig defFastCfg = new HisQuickHistory.HistoryConfig();
+                HisQuickHistory.HistoryConfig lowClampCfg = new HisQuickHistory.HistoryConfig { DebounceMs = 10 };
+                lowClampCfg.ClampValues();
+                bool speedCfgOk = (defFastCfg.DebounceMs == 100 && lowClampCfg.DebounceMs == 50);
+                bool test5gOk = gateOk && speedCfgOk;
+                report.AppendLine((test5gOk ? "[PASS]" : "[FAIL]") + " Strict approval gate & fast DebounceMs (Gate=" + gateOk + " Def=" + defFastCfg.DebounceMs + " MinClamp=" + lowClampCfg.DebounceMs + ")");
+                if (!test5gOk) allPassed = false;
+
+                // 5h. EvaluateStableGridDecision patient/case accuracy guards
+                bool staleWaitAt520 =
+                    HisQuickHistory.CdhaHistoryService.EvaluateStableGridDecision(false, false, 3, true, 3, "3", true, 520, 140, 2200, true) ==
+                    HisQuickHistory.GridStableDecision.Wait;
+                bool staleRejectAtTimeout =
+                    HisQuickHistory.CdhaHistoryService.EvaluateStableGridDecision(false, false, 3, true, 3, "3", true, 2200, 2000, 2200, true) ==
+                    HisQuickHistory.GridStableDecision.RejectStale;
+                bool freshAcceptFast =
+                    HisQuickHistory.CdhaHistoryService.EvaluateStableGridDecision(true, false, 3, true, 2, "2", false, 140, 105, 2200, true) ==
+                    HisQuickHistory.GridStableDecision.Accept;
+                bool emptyWaitAt350 =
+                    HisQuickHistory.CdhaHistoryService.EvaluateStableGridDecision(true, false, 3, true, 0, "0", false, 350, 140, 2200, true) ==
+                    HisQuickHistory.GridStableDecision.Wait;
+                bool emptyAcceptAt550 =
+                    HisQuickHistory.CdhaHistoryService.EvaluateStableGridDecision(true, false, 3, true, 0, "0", false, 550, 175, 2200, true) ==
+                    HisQuickHistory.GridStableDecision.Accept;
+                bool samePatientAccept450 =
+                    HisQuickHistory.CdhaHistoryService.EvaluateStableGridDecision(false, true, 3, true, 3, "3", true, 450, 140, 2200, true) ==
+                    HisQuickHistory.GridStableDecision.Accept;
+                bool test5hOk = staleWaitAt520 && staleRejectAtTimeout && freshAcceptFast && emptyWaitAt350 && emptyAcceptAt550 && samePatientAccept450;
+                report.AppendLine((test5hOk ? "[PASS]" : "[FAIL]") + " Grid stability patient-accuracy guards (StaleWait=" + staleWaitAt520 + " RejectStale=" + staleRejectAtTimeout + " FreshFast=" + freshAcceptFast + " EmptyWait=" + emptyWaitAt350 + " EmptyAccept=" + emptyAcceptAt550 + " SamePt=" + samePatientAccept450 + ")");
+                if (!test5hOk) allPassed = false;
+
+                // 5i. Deep PIN dialog (>24 children) detection & 20x ScopedAutocompleteCloak stress
+                bool test5iOk = true;
+                try
+                {
+                    using (Form deepPinForm = new Form())
+                    {
+                        deepPinForm.Text = "Xác nhận chữ ký";
+                        deepPinForm.StartPosition = FormStartPosition.Manual;
+                        deepPinForm.Location = new System.Drawing.Point(-2000, -2000);
+                        deepPinForm.Size = new System.Drawing.Size(320, 240);
+                        for (int li = 0; li < 35; li++)
+                        {
+                            Label lbl = new Label();
+                            lbl.Text = "L" + li;
+                            lbl.Location = new System.Drawing.Point(5, (li % 10) * 16);
+                            lbl.Size = new System.Drawing.Size(20, 14);
+                            deepPinForm.Controls.Add(lbl);
+                        }
+                        TextBox deepPwd = new TextBox();
+                        deepPwd.UseSystemPasswordChar = true;
+                        deepPwd.Location = new System.Drawing.Point(40, 20);
+                        deepPwd.Size = new System.Drawing.Size(180, 24);
+                        deepPinForm.Controls.Add(deepPwd);
+                        deepPinForm.Show();
+                        Application.DoEvents();
+                        test5iOk = Win32Interop.IsSensitivePinOrPasswordDialog(deepPinForm.Handle);
+                        deepPinForm.Close();
+                    }
+
+                    HisQuickHistory.Win32Helper.RECT anchor2 = new HisQuickHistory.Win32Helper.RECT { Left = 100, Top = 100, Right = 220, Bottom = 126 };
+                    for (int ci = 0; ci < 20; ci++)
+                    {
+                        using (HisQuickHistory.ScopedAutocompleteCloak sc = new HisQuickHistory.ScopedAutocompleteCloak(currentPid, IntPtr.Zero, anchor2))
+                        {
+                            sc.SweepNow();
+                        }
+                    }
+                }
+                catch (Exception ex5i)
+                {
+                    test5iOk = false;
+                    report.AppendLine("  5i error: " + ex5i.Message);
+                }
+                report.AppendLine((test5iOk ? "[PASS]" : "[FAIL]") + " Deep PIN dialog (>24 children) & 20x ScopedAutocompleteCloak stress");
+                if (!test5iOk) allPassed = false;
+
+                // 6. Auto-Update verification tests
+                report.AppendLine("=== 6. AUTO-UPDATE TESTS ===");
+                Version v100 = new Version(1, 0, 0, 0);
+                Version parsedBeta;
+                bool verOk =
+                    AutoUpdateManager.IsNewerVersion("v1.2.0", v100) &&
+                    !AutoUpdateManager.IsNewerVersion("1.0.0", v100) &&
+                    !AutoUpdateManager.IsNewerVersion("0.9.9", v100) &&
+                    AutoUpdateManager.IsNewerVersion("v1.0.1-beta", v100) &&
+                    AutoUpdateManager.TryParseVersion("v2.3.4", out parsedBeta) && parsedBeta.Major == 2 &&
+                    !AutoUpdateManager.TryParseVersion("invalid", out parsedBeta);
+                report.AppendLine((verOk ? "[PASS]" : "[FAIL]") + " 6a. Version parse & compare (cur=" + AutoUpdateManager.CurrentVersionString + ")");
+                if (!verOk) allPassed = false;
+
+                string sampleManifest = "{\"version\":\"1.2.3\",\"downloadUrl\":\"https://example.com/HisHotkey.exe\",\"sha256\":\"abcdef\",\"releaseNotes\":\"Fix bugs\"}";
+                UpdateManifest updM1 = AutoUpdateManager.ParseManifestJson(sampleManifest);
+                string sampleGh = "{\"tag_name\":\"v1.3.0\",\"body\":\"New features\",\"published_at\":\"2026-12-29T00:00:00Z\",\"assets\":[{\"name\":\"version.json\",\"browser_download_url\":\"https://example.com/version.json\"},{\"name\":\"HisHotkey.exe\",\"browser_download_url\":\"https://example.com/HisHotkey.exe\",\"digest\":\"sha256:0123456789abcdef\"}]}";
+                UpdateManifest updM2 = AutoUpdateManager.ParseGithubReleaseJson(sampleGh);
+                bool parseOk = updM1 != null && updM1.version == "1.2.3" && updM1.sha256 == "abcdef" && updM1.releaseNotes == "Fix bugs" &&
+                               updM2 != null && updM2.version == "v1.3.0" && updM2.downloadUrl == "https://example.com/HisHotkey.exe" && updM2.sha256 == "0123456789abcdef";
+                report.AppendLine((parseOk ? "[PASS]" : "[FAIL]") + " 6b. Manifest & GitHub Release JSON parsing");
+                if (!parseOk) allPassed = false;
+
+                bool swapOk = false;
+                string tmpUpdateDir = Path.Combine(Path.GetTempPath(), "HisHotkeyUpdateTest_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    Directory.CreateDirectory(tmpUpdateDir);
+                    string targetExe = Path.Combine(tmpUpdateDir, "HisHotkey.exe");
+                    string fakeHtml = Path.Combine(tmpUpdateDir, "fake.exe");
+                    string goodNew = Path.Combine(tmpUpdateDir, "good.exe");
+
+                    byte[] oldBytes = new byte[5000];
+                    oldBytes[0] = 0x4D; oldBytes[1] = 0x5A; oldBytes[10] = 0x11;
+                    File.WriteAllBytes(targetExe, oldBytes);
+
+                    File.WriteAllText(fakeHtml, "<html>not an exe</html>", Encoding.UTF8);
+
+                    byte[] newBytes = new byte[6000];
+                    newBytes[0] = 0x4D; newBytes[1] = 0x5A; newBytes[10] = 0x22;
+                    File.WriteAllBytes(goodNew, newBytes);
+                    string goodSha = AutoUpdateManager.ComputeFileSha256(goodNew);
+
+                    string e1, e2, e3;
+                    bool rejFake = !AutoUpdateManager.ApplyStagedFileSwap(targetExe, fakeHtml, "", out e1);
+                    bool rejBadSha = !AutoUpdateManager.ApplyStagedFileSwap(targetExe, goodNew, "0000000000000000", out e2);
+                    bool doSwap = AutoUpdateManager.ApplyStagedFileSwap(targetExe, goodNew, goodSha, out e3);
+                    byte[] afterBytes = File.ReadAllBytes(targetExe);
+                    bool backupExists = File.Exists(targetExe + ".old");
+                    swapOk = rejFake && rejBadSha && doSwap && backupExists && afterBytes.Length == 6000 && afterBytes[10] == 0x22;
+                }
+                catch (Exception exUp)
+                {
+                    swapOk = false;
+                    report.AppendLine("  6c error: " + exUp.Message);
+                }
+                finally
+                {
+                    try { if (Directory.Exists(tmpUpdateDir)) Directory.Delete(tmpUpdateDir, true); } catch { }
+                }
+                report.AppendLine((swapOk ? "[PASS]" : "[FAIL]") + " 6c. Safe staged PE/SHA-256 verification & atomic swap");
+                if (!swapOk) allPassed = false;
+
+                try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+            }
+            catch (Exception ex)
+            {
+                report.AppendLine("[FAIL] Exception: " + ex.ToString());
+                allPassed = false;
+            }
+
+            report.AppendLine("=== RESULT: " + (allPassed ? "ALL PASS" : "FAILED") + " ===");
+            string outPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest_result.txt");
+            File.WriteAllText(outPath, report.ToString(), Encoding.UTF8);
+            try { AttachConsole(-1); Console.WriteLine(report.ToString()); } catch { }
+            return allPassed ? 0 : 1;
+        }
+    }
+}

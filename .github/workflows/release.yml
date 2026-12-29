@@ -1,0 +1,88 @@
+name: Build and Release HisHotkey
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number (e.g. 1.0.1)'
+        required: true
+        type: string
+      notes:
+        description: 'Release notes'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Resolve version & stamp AssemblyInfo
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = "${{ github.event.inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($raw)) {
+            $raw = "${{ github.ref_name }}"
+          }
+          $clean = $raw.TrimStart('v', 'V').Trim()
+          if ($clean -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid version format '$clean'. Expected X.Y.Z (e.g. 1.0.1)."
+          }
+          $tag = "v$clean"
+          "version=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          $asmPath = "src/Properties/AssemblyInfo.cs"
+          $content = Get-Content -Path $asmPath -Raw -Encoding UTF8
+          $content = $content -replace 'AssemblyVersion\("[^"]+"\)', "AssemblyVersion(`"$clean.0`")"
+          $content = $content -replace 'AssemblyFileVersion\("[^"]+"\)', "AssemblyFileVersion(`"$clean.0`")"
+          Set-Content -Path $asmPath -Value $content -Encoding UTF8 -NoNewline
+
+      - name: Build Release binary
+        shell: cmd
+        run: msbuild HisHotkey.csproj /p:Configuration=Release /t:Rebuild /v:minimal
+
+      - name: Compute SHA-256 and generate version.json
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $repo = "${{ github.repository }}"
+          $exe = "HisHotkey.exe"
+          if (-not (Test-Path $exe)) { throw "Build output $exe not found." }
+          $sha = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $notes = "${{ github.event.inputs.notes }}"
+          if ([string]::IsNullOrWhiteSpace($notes)) {
+            $notes = "HisHotkey $tag"
+          }
+          $manifest = [ordered]@{
+            version = $ver
+            downloadUrl = "https://github.com/$repo/releases/download/$tag/HisHotkey.exe"
+            sha256 = $sha
+            releaseNotes = $notes
+            publishedAt = (Get-Date).ToUniversalTime().ToString("o")
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path "version.json" -Encoding UTF8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: HisHotkey ${{ steps.ver.outputs.tag }}
+          body: ${{ github.event.inputs.notes || format('Bản phát hành HisHotkey {0}', steps.ver.outputs.tag) }}
+          files: |
+            HisHotkey.exe
+            version.json

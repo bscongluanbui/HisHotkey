@@ -1,0 +1,25 @@
+# Build artifacts
+obj/
+bin/
+updates/
+*.exe
+*.zip
+*.dll
+*.nlp
+*.pdb
+*.tmp
+*.old
+*.old.*
+
+# Local user settings & test logs
+config.json
+hisquickhistory_config.json
+selftest_result.txt
+
+# Separate legacy/other subprojects
+HisQuickHistory/
+HisStats/
+
+# IDE & scratch
+.vs/
+.superpowers/

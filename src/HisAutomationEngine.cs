@@ -1,0 +1,2291 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Automation;
+
+namespace HisHotkey
+{
+    public class ComboTrackState
+    {
+        public string LastCaseKey;
+        public int LastCurSel;
+        public string AppliedForCaseKey;
+        public int ApplyCountForCase;
+
+        public ComboTrackState()
+        {
+            LastCaseKey = "";
+            LastCurSel = -1;
+            AppliedForCaseKey = null;
+            ApplyCountForCase = 0;
+        }
+    }
+
+    public class HisWindowSummary
+    {
+        public int Pid;
+        public IntPtr Hwnd;
+        public string Title;
+        public string DeviceComboText;
+        public int DeviceCount;
+        public string PatientCode;
+        public string OrderCode;
+        public string ApproveButtonText;
+        public bool IsApproved;
+        public bool HasDateEntry;
+        public bool HasDeviceCombo;
+        public bool HasViewButton;
+        public bool HasSaveButton;
+    }
+
+    public class HisAutomationEngine
+    {
+        private class CachedWindowControls
+        {
+            public IntPtr DeviceCombo;
+            public IntPtr PatientEntry;
+            public IntPtr OrderCombo;
+            public IntPtr ApproveBtn;
+            public IntPtr ViewBtn;
+            public IntPtr ApproverLabel;
+            public List<string> LastItems;
+        }
+
+        private class SaveAssistSession
+        {
+            public volatile bool Cancelled;
+        }
+
+        private readonly AppConfig _config;
+        private readonly ConcurrentDictionary<int, bool> _runningPids = new ConcurrentDictionary<int, bool>();
+        private readonly ConcurrentDictionary<int, SaveAssistSession> _saveAssistSessions = new ConcurrentDictionary<int, SaveAssistSession>();
+        private readonly Dictionary<IntPtr, ComboTrackState> _comboStates = new Dictionary<IntPtr, ComboTrackState>();
+        private readonly Dictionary<IntPtr, CachedWindowControls> _windowCache = new Dictionary<IntPtr, CachedWindowControls>();
+        private readonly object _comboLock = new object();
+
+        public event Action<string> LogMessage;
+        public event Action<string, string> ErrorAlert;
+        public event Action<List<string>> DevicesDiscovered;
+        public event Action<int> ConnectedWindowCountChanged;
+
+        private int _lastWindowCount = -1;
+        private int _pollInProgress = 0;
+
+        public HisAutomationEngine(AppConfig config)
+        {
+            _config = config;
+        }
+
+        private void Log(string msg)
+        {
+            Action<string> handler = LogMessage;
+            if (handler != null) handler(msg);
+        }
+
+        private void AlertError(string title, string detail)
+        {
+            Log("LỖI [" + title + "]: " + detail);
+            Action<string, string> handler = ErrorAlert;
+            if (handler != null) handler(title, detail);
+        }
+
+        public bool IsWorkflowRunningForPid(int pid)
+        {
+            return _runningPids.ContainsKey(pid) || _saveAssistSessions.ContainsKey(pid);
+        }
+
+        public void TriggerWorkflow(IntPtr targetWindow, int pid, bool signAndPrint)
+        {
+            TriggerWorkflow(targetWindow, pid, signAndPrint ? HotkeyAction.SignAndPrint : HotkeyAction.SignOnly);
+        }
+
+        public void TriggerWorkflow(IntPtr targetWindow, int pid, HotkeyAction action)
+        {
+            SaveAssistSession pendingSaveAssist;
+            if (_saveAssistSessions.TryRemove(pid, out pendingSaveAssist))
+                pendingSaveAssist.Cancelled = true;
+
+            if (!_runningPids.TryAdd(pid, true))
+            {
+                Log("Đang xử lý trên cửa sổ HIS (PID " + pid + "), bỏ qua lần bấm trùng.");
+                return;
+            }
+
+            Task.Run(delegate
+            {
+                try
+                {
+                    ExecuteApprovalAndSign(targetWindow, pid, action);
+                }
+                catch (Exception ex)
+                {
+                    AlertError("Lỗi không xác định", ex.Message);
+                }
+                finally
+                {
+                    bool removed;
+                    _runningPids.TryRemove(pid, out removed);
+                }
+            });
+        }
+
+        private void ExecuteApprovalAndSign(IntPtr targetWindow, int pid, HotkeyAction action)
+        {
+            bool fastMode = _config.FastMode;
+            bool signAndPrint = (action == HotkeyAction.SignAndPrint);
+            bool keepPopupOpen = (action == HotkeyAction.SignAndKeepPopup);
+            bool cloakPopup = fastMode && !keepPopupOpen;
+            string modeLabel = signAndPrint ? "Ký số và IN" : (keepPopupOpen ? "Ký số (Giữ pop-up)" : "Ký số (Không in)");
+            string runTag = keepPopupOpen ? "[Hiện pop-up - Giữ mở]" : (fastMode ? "[FAST - Ẩn pop-up]" : "[CLASSIC - Hiện pop-up]");
+            Log("Bắt đầu quy trình " + runTag + " [" + modeLabel + "] trên PID " + pid + "...");
+
+            IntPtr rootHwnd = Win32Interop.GetAncestor(targetWindow, Win32Interop.GA_ROOT);
+            if (rootHwnd == IntPtr.Zero || !Win32Interop.IsWindow(rootHwnd))
+            {
+                AlertError("Không tìm thấy cửa sổ HIS", "Cửa sổ HIS đã đóng hoặc không hợp lệ.");
+                return;
+            }
+
+            // Check if user pressed hotkey while already inside the Review Popup (VMRPT09)
+            List<HisControlInfo> initialControls = Win32Interop.ScanWindowControls(rootHwnd, pid);
+            HisControlInfo btnKhoa = FindApproveButton(initialControls);
+            if (btnKhoa == null && LooksLikeReviewPopup(rootHwnd, initialControls))
+            {
+                IntPtr mainHis;
+                IntPtr mainBtnKhoa;
+                IntPtr mainLblKhoa;
+                bool foundMain = FindMainHisApprovalHandles(pid, rootHwnd, out mainHis, out mainBtnKhoa, out mainLblKhoa);
+                if (!foundMain || !VerifyMainWindowStrictlyApproved(mainHis, pid, mainBtnKhoa, mainLblKhoa))
+                {
+                    AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Không xác minh được ca bệnh đã duyệt ('Bỏ duyệt') trên màn hình chính eHospital. Vui lòng duyệt ca bệnh trước khi ký số.");
+                    return;
+                }
+                Log("Đang ở sẵn cửa sổ Xem phiếu (đã xác nhận Duyệt) → Tiến hành " + modeLabel + ".");
+                PerformSignInPopup(rootHwnd, mainHis, mainBtnKhoa, mainLblKhoa, pid, signAndPrint, false, keepPopupOpen, new HashSet<IntPtr>());
+                return;
+            }
+
+            if (btnKhoa == null)
+            {
+                // Try all top-level windows of this PID in case foreground was a sub-window
+                IntPtr popupCandidate = IntPtr.Zero;
+                IntPtr mainHisCandidate = IntPtr.Zero;
+                HisControlInfo lblKhoaCandidate = null;
+                List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                for (int i = 0; i < topWins.Count; i++)
+                {
+                    IntPtr w = topWins[i];
+                    List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid);
+                    if (popupCandidate == IntPtr.Zero && LooksLikeReviewPopup(w, cs))
+                    {
+                        popupCandidate = w;
+                    }
+                    HisControlInfo candidateKhoa = FindApproveButton(cs);
+                    if (candidateKhoa != null && mainHisCandidate == IntPtr.Zero)
+                    {
+                        mainHisCandidate = w;
+                        initialControls = cs;
+                        btnKhoa = candidateKhoa;
+                        lblKhoaCandidate = FindControlByName(cs, "lbTenNguoiKhoa");
+                    }
+                }
+                if (popupCandidate != IntPtr.Zero)
+                {
+                    IntPtr lblKhoaHwnd = (lblKhoaCandidate != null) ? lblKhoaCandidate.Hwnd : IntPtr.Zero;
+                    if (mainHisCandidate == IntPtr.Zero || btnKhoa == null || !VerifyMainWindowStrictlyApproved(mainHisCandidate, pid, btnKhoa.Hwnd, lblKhoaHwnd))
+                    {
+                        AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Không xác minh được ca bệnh đã duyệt ('Bỏ duyệt') trên màn hình chính eHospital. Vui lòng duyệt ca bệnh trước khi ký số.");
+                        return;
+                    }
+                    Log("Phát hiện cửa sổ Xem phiếu đang mở (đã xác nhận Duyệt) → Tiến hành " + modeLabel + ".");
+                    PerformSignInPopup(popupCandidate, mainHisCandidate, btnKhoa.Hwnd, lblKhoaHwnd, pid, signAndPrint, false, keepPopupOpen, new HashSet<IntPtr>());
+                    return;
+                }
+                if (mainHisCandidate != IntPtr.Zero)
+                {
+                    rootHwnd = mainHisCandidate;
+                }
+            }
+
+            if (btnKhoa == null)
+            {
+                AlertError("Không tìm thấy nút Duyệt", "Hãy đảm bảo bạn đang mở màn hình nhập kết quả (VD: Siêu âm / CĐHA) trên eHospital.");
+                return;
+            }
+
+            // Clean any stale toast popups before starting so old messages aren't misread
+            CloseAllBubbleForms(pid, rootHwnd);
+            Thread.Sleep(fastMode ? 40 : 80);
+
+            HisControlInfo btnXem = FindViewButton(initialControls);
+            HisControlInfo lblNguoiKhoa = FindControlByName(initialControls, "lbTenNguoiKhoa");
+            HisControlInfo dateEntry = FindApprovalDateEntry(initialControls);
+
+            bool alreadyApproved = IsAlreadyApproved(btnKhoa, btnXem, lblNguoiKhoa);
+            if (alreadyApproved)
+            {
+                Log("Ca này Đã duyệt sẵn → Tiếp tục bấm Xem phiếu.");
+            }
+            else
+            {
+                HisControlInfo btnLuu = FindSaveButton(initialControls);
+                HisControlInfo lblCapNhat = FindControlByName(initialControls, "lbTTCapNhat");
+
+                if (btnLuu != null && Win32Interop.IsWindowEnabled(btnLuu.Hwnd))
+                {
+                    bool saved = RunSaveWithRetry(rootHwnd, pid, btnLuu, btnKhoa, lblCapNhat, ref dateEntry, fastMode);
+                    if (!saved)
+                        return;
+
+                    CloseAllBubbleForms(pid, rootHwnd);
+                    Thread.Sleep(fastMode ? 80 : 150);
+                }
+
+                // Re-check in case HIS auto-approved right after Save (duyetSauKhiLuu)
+                if (IsAlreadyApproved(btnKhoa, btnXem, lblNguoiKhoa))
+                {
+                    Log("Đã tự duyệt sau khi Lưu → Tiếp tục Xem phiếu.");
+                }
+                else
+                {
+                    bool approved = RunApproveWithRetry(rootHwnd, pid, btnKhoa, lblNguoiKhoa, ref btnXem, ref dateEntry);
+                    if (!approved)
+                        return;
+                }
+            }
+
+            // Hard Pre-View Gate: refuse to open Xem phiếu unless strictly approved (LOGT_btnKhoa == Bỏ duyệt/Hủy duyệt)
+            if (!VerifyMainWindowStrictlyApproved(rootHwnd, pid, btnKhoa != null ? btnKhoa.Hwnd : IntPtr.Zero, lblNguoiKhoa != null ? lblNguoiKhoa.Hwnd : IntPtr.Zero))
+            {
+                AlertError("Chưa duyệt ca bệnh (Dừng quy trình)", "Không thể tiếp tục ký số vì nút Duyệt vẫn chưa chuyển sang trạng thái 'Bỏ duyệt'. Vui lòng kiểm tra lại ca bệnh trên eHospital.");
+                return;
+            }
+
+            // Wait briefly for btnXem to be enabled
+            IntPtr xemHwnd = (btnXem != null) ? btnXem.Hwnd : IntPtr.Zero;
+            int waitEnable = 0;
+            while (waitEnable < 2000)
+            {
+                if (xemHwnd == IntPtr.Zero || !Win32Interop.IsWindowEnabled(xemHwnd))
+                {
+                    List<HisControlInfo> refreshed = Win32Interop.ScanWindowControls(rootHwnd, pid);
+                    btnXem = FindViewButton(refreshed);
+                    if (btnXem != null) xemHwnd = btnXem.Hwnd;
+                }
+                if (xemHwnd != IntPtr.Zero && Win32Interop.IsWindowEnabled(xemHwnd))
+                    break;
+                Thread.Sleep(fastMode ? 40 : 80);
+                waitEnable += (fastMode ? 40 : 80);
+            }
+
+            if (xemHwnd == IntPtr.Zero || !Win32Interop.IsWindowEnabled(xemHwnd))
+            {
+                AlertError("Không thể bấm Xem phiếu", "Nút 'Xem phiếu' chưa sẵn sàng hoặc đang bị khóa.");
+                return;
+            }
+
+            HashSet<IntPtr> beforeViewSnapshot = new HashSet<IntPtr>(Win32Interop.GetTopLevelWindowsForPid(pid));
+            bool completedCleanly = false;
+
+            if (cloakPopup)
+            {
+                WindowCloakManager.BeginSession(pid, rootHwnd, beforeViewSnapshot);
+            }
+
+            try
+            {
+                Log(cloakPopup ? "Đang xử lý ngầm (ẩn pop-up): Xem phiếu → " + modeLabel + "..." : "Bấm 'Xem phiếu'...");
+                Win32Interop.ClickControlAsync(xemHwnd);
+
+                // Wait for review popup to open
+                IntPtr popupHwnd = WaitForReviewPopup(pid, rootHwnd, beforeViewSnapshot, 15000, cloakPopup);
+                if (popupHwnd == IntPtr.Zero)
+                    return;
+
+                completedCleanly = PerformSignInPopup(
+                    popupHwnd,
+                    rootHwnd,
+                    btnKhoa != null ? btnKhoa.Hwnd : IntPtr.Zero,
+                    lblNguoiKhoa != null ? lblNguoiKhoa.Hwnd : IntPtr.Zero,
+                    pid,
+                    signAndPrint,
+                    cloakPopup,
+                    keepPopupOpen,
+                    beforeViewSnapshot);
+            }
+            finally
+            {
+                if (cloakPopup)
+                {
+                    WindowCloakManager.EndSession(pid, !completedCleanly);
+                }
+            }
+        }
+
+        public void TriggerSaveAssist(IntPtr targetWindow, int pid)
+        {
+            if (!_config.MasterEnabled || !_config.SaveAssistEnabled)
+                return;
+            if (_runningPids.ContainsKey(pid))
+                return;
+
+            SaveAssistSession prev;
+            if (_saveAssistSessions.TryRemove(pid, out prev))
+                prev.Cancelled = true;
+
+            SaveAssistSession session = new SaveAssistSession();
+            _saveAssistSessions[pid] = session;
+
+            // Capture baseline window snapshot synchronously before HIS processes Ctrl+S
+            HashSet<IntPtr> snapshot = new HashSet<IntPtr>(Win32Interop.GetTopLevelWindowsForPid(pid));
+
+            Task.Run(delegate
+            {
+                try
+                {
+                    ExecuteSaveAssist(targetWindow, pid, snapshot, session);
+                }
+                catch (Exception ex)
+                {
+                    Log("[Hỗ trợ Save] Lỗi: " + ex.Message);
+                }
+                finally
+                {
+                    SaveAssistSession current;
+                    if (_saveAssistSessions.TryGetValue(pid, out current) && ReferenceEquals(current, session))
+                    {
+                        SaveAssistSession removed;
+                        _saveAssistSessions.TryRemove(pid, out removed);
+                    }
+                }
+            });
+        }
+
+        private void ExecuteSaveAssist(IntPtr targetWindow, int pid, HashSet<IntPtr> snapshot, SaveAssistSession session)
+        {
+            IntPtr rootHwnd = Win32Interop.GetAncestor(targetWindow, Win32Interop.GA_ROOT);
+            if (rootHwnd == IntPtr.Zero || !Win32Interop.IsWindow(rootHwnd))
+                return;
+            snapshot.Add(rootHwnd);
+
+            const int pollMs = 45;
+            const int timeoutMs = 4500;
+            int elapsed = 0;
+            bool verifiedScreen = false;
+            HisControlInfo lblCapNhat = null;
+            string beforeCapNhat = "";
+
+            while (elapsed < timeoutMs)
+            {
+                if (session.Cancelled || !_config.MasterEnabled || !_config.SaveAssistEnabled)
+                    return;
+                if (!Win32Interop.IsWindow(rootHwnd))
+                    return;
+
+                Thread.Sleep(pollMs);
+                elapsed += pollMs;
+
+                if (session.Cancelled || !_config.MasterEnabled || !_config.SaveAssistEnabled)
+                    return;
+
+                List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                for (int i = 0; i < topWins.Count; i++)
+                {
+                    IntPtr w = topWins[i];
+                    if (snapshot.Contains(w)) continue;
+                    if (!Win32Interop.IsWindow(w) || !Win32Interop.IsWindowVisible(w)) continue;
+
+                    List<HisControlInfo> wControls = Win32Interop.ScanWindowControls(w, pid, 32);
+                    if (IsLoadingWindow(w, wControls))
+                    {
+                        if (elapsed > timeoutMs - 2000) elapsed = timeoutMs - 2000;
+                        continue;
+                    }
+
+                    bool isBubble = IsBubbleForm(wControls);
+                    string msgText = ExtractMessageText(w, wControls);
+
+                    if (!isBubble && IsYesNoConfirmDialog(w, wControls, msgText))
+                    {
+                        // Let user confirm manually during Ctrl+S, then keep watching afterwards
+                        snapshot.Add(w);
+                        elapsed = 0;
+                        continue;
+                    }
+
+                    if (!string.IsNullOrEmpty(msgText))
+                    {
+                        if (IsCase1ApprovalTimeError(msgText))
+                        {
+                            HandleSaveAssistTimeError(rootHwnd, pid, w, wControls, session);
+                            return;
+                        }
+
+                        // Leave HIS's own success or non-time error toast/dialog visible
+                        return;
+                    }
+                }
+
+                if (!verifiedScreen && Win32Interop.IsWindowResponsive(rootHwnd, 80))
+                {
+                    List<HisControlInfo> mainControls = Win32Interop.ScanWindowControls(rootHwnd, pid);
+                    if (FindSaveButton(mainControls) == null && FindApprovalDateEntry(mainControls) == null)
+                        return;
+                    lblCapNhat = FindControlByName(mainControls, "lbTTCapNhat");
+                    beforeCapNhat = (lblCapNhat != null ? (Win32Interop.GetWindowTextFast(lblCapNhat.Hwnd) ?? "").Trim() : "");
+                    verifiedScreen = true;
+                }
+
+                if (verifiedScreen && elapsed >= 450 && !HasActiveLoadingWindow(pid, rootHwnd) && Win32Interop.IsWindowResponsive(rootHwnd, 80))
+                {
+                    string afterCapNhat = (lblCapNhat != null ? (Win32Interop.GetWindowTextFast(lblCapNhat.Hwnd) ?? "").Trim() : "");
+                    if ((!string.IsNullOrEmpty(afterCapNhat) && afterCapNhat != beforeCapNhat) ||
+                        (elapsed >= 1800 && !HasOpenModalDialog(pid, rootHwnd, IntPtr.Zero, snapshot)))
+                    {
+                        Thread.Sleep(90);
+                        if (session.Cancelled || !_config.MasterEnabled || !_config.SaveAssistEnabled)
+                            return;
+
+                        List<IntPtr> lateWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                        for (int i = 0; i < lateWins.Count; i++)
+                        {
+                            IntPtr lw = lateWins[i];
+                            if (snapshot.Contains(lw)) continue;
+                            if (!Win32Interop.IsWindow(lw) || !Win32Interop.IsWindowVisible(lw)) continue;
+
+                            List<HisControlInfo> lcs = Win32Interop.ScanWindowControls(lw, pid, 32);
+                            if (IsLoadingWindow(lw, lcs)) continue;
+                            string lateMsg = ExtractMessageText(lw, lcs);
+                            if (!string.IsNullOrEmpty(lateMsg) && IsCase1ApprovalTimeError(lateMsg))
+                            {
+                                HandleSaveAssistTimeError(rootHwnd, pid, lw, lcs, session);
+                                return;
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
+        private void HandleSaveAssistTimeError(IntPtr rootHwnd, int pid, IntPtr errHwnd, List<HisControlInfo> errControls, SaveAssistSession session)
+        {
+            if (session.Cancelled || !_config.MasterEnabled || !_config.SaveAssistEnabled)
+                return;
+
+            if (!_runningPids.TryAdd(pid, true))
+                return;
+
+            try
+            {
+                CloseToastOrDialog(errHwnd, errControls);
+                CloseAllBubbleForms(pid, rootHwnd);
+                Thread.Sleep(60);
+
+                List<HisControlInfo> mainControls = Win32Interop.ScanWindowControls(rootHwnd, pid);
+                HisControlInfo btnLuu = FindSaveButton(mainControls);
+                HisControlInfo btnKhoa = FindApproveButton(mainControls);
+                HisControlInfo lblCapNhat = FindControlByName(mainControls, "lbTTCapNhat");
+                HisControlInfo dateEntry = FindApprovalDateEntry(mainControls);
+
+                if (btnLuu == null || !Win32Interop.IsWindowEnabled(btnLuu.Hwnd))
+                {
+                    Log("[Hỗ trợ Save] Không tìm thấy nút Lưu hoặc nút Lưu đang bị khóa.");
+                    return;
+                }
+
+                if (dateEntry == null)
+                {
+                    AlertError("Không tìm thấy ô Ngày duyệt", "Gặp lỗi thời gian khi nhấn Ctrl+S nhưng không tìm thấy ô Ngày duyệt để tự động tăng +1 phút.");
+                    return;
+                }
+
+                string oldVal, newVal;
+                if (!Win32Interop.TryIncrementApprovalMinute(dateEntry.Hwnd, btnLuu.Hwnd, out oldVal, out newVal))
+                {
+                    AlertError("Không sửa được ô Ngày duyệt", "Giá trị hiện tại: '" + oldVal + "'. Vui lòng kiểm tra định dạng ngày giờ.");
+                    return;
+                }
+
+                Log("[Hỗ trợ Save] Lỗi thời gian khi nhấn Ctrl+S → Đã tăng +1 phút: " + oldVal + " → " + newVal + ". Đang Lưu lại...");
+                Thread.Sleep(120);
+                RunSaveWithRetry(rootHwnd, pid, btnLuu, btnKhoa, lblCapNhat, ref dateEntry, _config.FastMode, false);
+            }
+            finally
+            {
+                bool removed;
+                _runningPids.TryRemove(pid, out removed);
+            }
+        }
+
+        private bool RunSaveWithRetry(IntPtr rootHwnd, int pid, HisControlInfo btnLuu, HisControlInfo btnKhoa, HisControlInfo lblCapNhat, ref HisControlInfo dateEntry, bool fastMode)
+        {
+            return RunSaveWithRetry(rootHwnd, pid, btnLuu, btnKhoa, lblCapNhat, ref dateEntry, fastMode, true);
+        }
+
+        private bool RunSaveWithRetry(IntPtr rootHwnd, int pid, HisControlInfo btnLuu, HisControlInfo btnKhoa, HisControlInfo lblCapNhat, ref HisControlInfo dateEntry, bool fastMode, bool closeSuccessToast)
+        {
+            const int maxAttempts = 15;
+            int pollMs = fastMode ? 40 : 70;
+            const int timeoutMs = 6500;
+
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                HashSet<IntPtr> snapshot = new HashSet<IntPtr>(Win32Interop.GetTopLevelWindowsForPid(pid));
+                snapshot.Add(rootHwnd);
+
+                // Commit any active editor (e.g. DevXUI.HtmlEdit / txtKetLuan) via LostFocus before clicking Save.
+                // If AttachThreadInput was blocked (e.g. context menu / drag), fall back to mouse click on btnLuu
+                // so WinForms FocusInternal() runs on HIS's own UI thread and commits the editor before Click.
+                bool committed = Win32Interop.EnsureEditorCommitted(rootHwnd, btnLuu.Hwnd, fastMode ? 40 : 65);
+
+                string beforeCapNhat = (lblCapNhat != null ? (Win32Interop.GetWindowTextFast(lblCapNhat.Hwnd) ?? "").Trim() : "");
+
+                Log("Bấm 'Lưu' (lần " + attempt + ")...");
+                if (committed)
+                    Win32Interop.ClickControlAsync(btnLuu.Hwnd);
+                else
+                    Win32Interop.ClickControlMouseAsync(btnLuu.Hwnd);
+
+                bool shouldRetry = false;
+                int elapsed = 0;
+
+                while (elapsed < timeoutMs)
+                {
+                    Thread.Sleep(pollMs);
+                    elapsed += pollMs;
+
+                    List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                    for (int i = 0; i < topWins.Count; i++)
+                    {
+                        IntPtr w = topWins[i];
+                        if (snapshot.Contains(w)) continue;
+                        if (!Win32Interop.IsWindow(w) || !Win32Interop.IsWindowVisible(w)) continue;
+
+                        List<HisControlInfo> wControls = Win32Interop.ScanWindowControls(w, pid, 32);
+                        if (IsLoadingWindow(w, wControls))
+                            continue;
+
+                        bool isBubble = IsBubbleForm(wControls);
+                        string msgText = ExtractMessageText(w, wControls);
+
+                        if (!isBubble && IsYesNoConfirmDialog(w, wControls, msgText))
+                        {
+                            HisControlInfo yesBtn = FindYesButton(wControls);
+                            if (yesBtn != null)
+                            {
+                                Log("Tự động xác nhận hộp thoại Lưu: " + Shorten(msgText, 80));
+                                Win32Interop.ClickControlAsync(yesBtn.Hwnd);
+                                snapshot.Add(w);
+                                elapsed = 0;
+                                continue;
+                            }
+                        }
+
+                        if (!string.IsNullOrEmpty(msgText))
+                        {
+                            // Case 1: Approval time must be greater than request/execution time
+                            if (IsCase1ApprovalTimeError(msgText))
+                            {
+                                CloseToastOrDialog(w, wControls);
+                                if (dateEntry == null)
+                                {
+                                    List<HisControlInfo> mainControls = Win32Interop.ScanWindowControls(rootHwnd, pid);
+                                    dateEntry = FindApprovalDateEntry(mainControls);
+                                }
+                                if (dateEntry == null)
+                                {
+                                    AlertError("Không tìm thấy ô Ngày duyệt", "Gặp lỗi thời gian ở bước Lưu nhưng không tìm thấy ô Ngày duyệt để tự động tăng +1 phút.");
+                                    return false;
+                                }
+
+                                string oldVal, newVal;
+                                if (!Win32Interop.TryIncrementApprovalMinute(dateEntry.Hwnd, btnLuu.Hwnd, out oldVal, out newVal))
+                                {
+                                    AlertError("Không sửa được ô Ngày duyệt", "Giá trị hiện tại: '" + oldVal + "'. Vui lòng kiểm tra định dạng ngày giờ.");
+                                    return false;
+                                }
+
+                                Log("Lỗi thời gian ở bước Lưu → Đã tăng +1 phút ô Ngày duyệt: " + oldVal + " → " + newVal + ". Thử lưu lại...");
+                                Thread.Sleep(fastMode ? 120 : 180);
+                                shouldRetry = true;
+                                break;
+                            }
+
+                            // Success toast
+                            if (IsSuccessSaveMessage(msgText))
+                            {
+                                if (closeSuccessToast)
+                                    CloseToastOrDialog(w, wControls);
+                                Thread.Sleep(fastMode ? 100 : 160);
+                                Win32Interop.IsWindowResponsive(rootHwnd, 500);
+                                Log("Lưu thành công!");
+                                return true;
+                            }
+
+                            // Case 2: Any other error -> STOP and alert user!
+                            AlertError("Lỗi ở bước Lưu (Dừng quy trình)", msgText);
+                            return false;
+                        }
+                    }
+
+                    if (shouldRetry) break;
+
+                    // Detect completion without toast (e.g. lbTTCapNhat updated or form responsive after wait)
+                    if (elapsed >= 350 && !HasActiveLoadingWindow(pid, rootHwnd) && Win32Interop.IsWindowResponsive(rootHwnd, 150))
+                    {
+                        string afterCapNhat = (lblCapNhat != null ? (Win32Interop.GetWindowTextFast(lblCapNhat.Hwnd) ?? "").Trim() : "");
+                        if ((!string.IsNullOrEmpty(afterCapNhat) && afterCapNhat != beforeCapNhat) || elapsed >= 1500)
+                        {
+                            Thread.Sleep(120);
+
+                            // Re-check once for any late error toast/dialog
+                            List<IntPtr> lateWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                            for (int i = 0; i < lateWins.Count; i++)
+                            {
+                                IntPtr lw = lateWins[i];
+                                if (snapshot.Contains(lw)) continue;
+                                if (!Win32Interop.IsWindow(lw) || !Win32Interop.IsWindowVisible(lw)) continue;
+                                List<HisControlInfo> lcs = Win32Interop.ScanWindowControls(lw, pid, 32);
+                                if (IsLoadingWindow(lw, lcs)) continue;
+                                string lateMsg = ExtractMessageText(lw, lcs);
+                                if (!string.IsNullOrEmpty(lateMsg))
+                                {
+                                    if (IsCase1ApprovalTimeError(lateMsg))
+                                    {
+                                        CloseToastOrDialog(lw, lcs);
+                                        if (dateEntry == null)
+                                        {
+                                            List<HisControlInfo> mainControls = Win32Interop.ScanWindowControls(rootHwnd, pid);
+                                            dateEntry = FindApprovalDateEntry(mainControls);
+                                        }
+                                        if (dateEntry == null)
+                                        {
+                                            AlertError("Không tìm thấy ô Ngày duyệt", "Gặp lỗi thời gian ở bước Lưu nhưng không tìm thấy ô Ngày duyệt để tự động tăng +1 phút.");
+                                            return false;
+                                        }
+
+                                        string oldVal, newVal;
+                                        if (!Win32Interop.TryIncrementApprovalMinute(dateEntry.Hwnd, btnLuu.Hwnd, out oldVal, out newVal))
+                                        {
+                                            AlertError("Không sửa được ô Ngày duyệt", "Giá trị hiện tại: '" + oldVal + "'. Vui lòng kiểm tra định dạng ngày giờ.");
+                                            return false;
+                                        }
+
+                                        Log("Lỗi thời gian ở bước Lưu → Đã tăng +1 phút ô Ngày duyệt: " + oldVal + " → " + newVal + ". Thử lưu lại...");
+                                        Thread.Sleep(fastMode ? 120 : 180);
+                                        shouldRetry = true;
+                                        break;
+                                    }
+
+                                    if (IsSuccessSaveMessage(lateMsg))
+                                    {
+                                        if (closeSuccessToast)
+                                            CloseToastOrDialog(lw, lcs);
+                                        Log("Lưu thành công!");
+                                        return true;
+                                    }
+
+                                    AlertError("Lỗi ở bước Lưu (Dừng quy trình)", lateMsg);
+                                    return false;
+                                }
+                            }
+
+                            if (shouldRetry) break;
+
+                            Log("Hoàn tất bước Lưu → Chuyển sang Duyệt.");
+                            return true;
+                        }
+                    }
+                }
+
+                if (!shouldRetry)
+                {
+                    AlertError("Quá thời gian chờ Lưu", "Không nhận được phản hồi từ bước Lưu sau " + (timeoutMs / 1000) + " giây. Vui lòng kiểm tra cửa sổ eHospital.");
+                    return false;
+                }
+            }
+
+            AlertError("Lưu không thành công", "Đã tự động tăng phút " + maxAttempts + " lần nhưng vẫn gặp lỗi thời gian ở bước Lưu. Vui lòng kiểm tra lại ngày yêu cầu / ngày thực hiện.");
+            return false;
+        }
+
+        private bool RunApproveWithRetry(IntPtr rootHwnd, int pid, HisControlInfo btnKhoa, HisControlInfo lblNguoiKhoa, ref HisControlInfo btnXem, ref HisControlInfo dateEntry)
+        {
+            const int maxAttempts = 15;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                HashSet<IntPtr> snapshot = new HashSet<IntPtr>(Win32Interop.GetTopLevelWindowsForPid(pid));
+                snapshot.Add(rootHwnd);
+
+                // Commit any active editor via LostFocus before clicking Approve (mouse fallback if focus attach failed)
+                bool committed = Win32Interop.EnsureEditorCommitted(rootHwnd, btnKhoa.Hwnd, 50);
+
+                // Re-check right before clicking so we never accidentally click "Bỏ duyệt"
+                string currentBtnText = (Win32Interop.GetWindowTextFast(btnKhoa.Hwnd) ?? "").Trim();
+                if (IsUnapproveText(currentBtnText))
+                {
+                    Log("Trạng thái đã chuyển sang Đã duyệt.");
+                    return true;
+                }
+
+                Log("Bấm 'Duyệt' (lần " + attempt + ")...");
+                if (committed)
+                    Win32Interop.ClickControlAsync(btnKhoa.Hwnd);
+                else
+                    Win32Interop.ClickControlMouseAsync(btnKhoa.Hwnd);
+
+                bool shouldRetry = false;
+                bool approved = false;
+                int elapsed = 0;
+                const int timeoutMs = 5500;
+
+                while (elapsed < timeoutMs)
+                {
+                    Thread.Sleep(80);
+                    elapsed += 80;
+
+                    List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                    for (int i = 0; i < topWins.Count; i++)
+                    {
+                        IntPtr w = topWins[i];
+                        if (snapshot.Contains(w)) continue;
+                        if (!Win32Interop.IsWindow(w) || !Win32Interop.IsWindowVisible(w)) continue;
+
+                        List<HisControlInfo> wControls = Win32Interop.ScanWindowControls(w, pid, 32);
+                        if (IsLoadingWindow(w, wControls))
+                            continue;
+
+                        bool isBubble = IsBubbleForm(wControls);
+                        string msgText = ExtractMessageText(w, wControls);
+
+                        if (!isBubble && IsYesNoConfirmDialog(w, wControls, msgText))
+                        {
+                            HisControlInfo yesBtn = FindYesButton(wControls);
+                            if (yesBtn != null)
+                            {
+                                Log("Tự động xác nhận hộp thoại: " + Shorten(msgText, 80));
+                                Win32Interop.ClickControlAsync(yesBtn.Hwnd);
+                                snapshot.Add(w);
+                                elapsed = 0;
+                                continue;
+                            }
+                        }
+
+                        if (!string.IsNullOrEmpty(msgText))
+                        {
+                            // Case 1: Approval time must be greater than request/execution time
+                            if (IsCase1ApprovalTimeError(msgText))
+                            {
+                                CloseToastOrDialog(w, wControls);
+                                if (dateEntry == null)
+                                {
+                                    List<HisControlInfo> mainControls = Win32Interop.ScanWindowControls(rootHwnd, pid);
+                                    dateEntry = FindApprovalDateEntry(mainControls);
+                                }
+                                if (dateEntry == null)
+                                {
+                                    AlertError("Không tìm thấy ô Ngày duyệt", "Gặp lỗi thời gian duyệt nhưng không tìm thấy ô Ngày duyệt để tự động tăng +1 phút.");
+                                    return false;
+                                }
+
+                                string oldVal, newVal;
+                                if (!Win32Interop.TryIncrementApprovalMinute(dateEntry.Hwnd, btnKhoa.Hwnd, out oldVal, out newVal))
+                                {
+                                    AlertError("Không sửa được ô Ngày duyệt", "Giá trị hiện tại: '" + oldVal + "'. Vui lòng kiểm tra định dạng ngày giờ.");
+                                    return false;
+                                }
+
+                                Log("Trường hợp 1 (lỗi ngày duyệt) → Đã tăng +1 phút: " + oldVal + " → " + newVal + ". Thử duyệt lại...");
+                                Thread.Sleep(180);
+                                shouldRetry = true;
+                                break;
+                            }
+
+                            // Ignore harmless success notifications
+                            if (IsSuccessApprovalMessage(msgText))
+                            {
+                                snapshot.Add(w);
+                                continue;
+                            }
+
+                            // Case 2: Any other approval error -> STOP and alert user!
+                            AlertError("Lỗi ở bước Duyệt (Dừng quy trình)", msgText);
+                            return false;
+                        }
+                    }
+
+                    if (shouldRetry) break;
+
+                    // Strict approval check: MUST see LOGT_btnKhoa flip to "Bỏ duyệt"/"Hủy duyệt" (never trust btnXem.Enabled alone!)
+                    string afterBtnText = (Win32Interop.GetWindowTextFast(btnKhoa.Hwnd) ?? "").Trim();
+                    string afterApprover = (lblNguoiKhoa != null && Win32Interop.IsWindow(lblNguoiKhoa.Hwnd)) ? (Win32Interop.GetWindowTextFast(lblNguoiKhoa.Hwnd) ?? "").Trim() : "";
+                    if (IsStrictlyApprovedState(afterBtnText, afterApprover) && !HasActiveLoadingWindow(pid, rootHwnd))
+                    {
+                        Thread.Sleep(80);
+                        string confirmBtnText = (Win32Interop.GetWindowTextFast(btnKhoa.Hwnd) ?? "").Trim();
+                        string confirmApprover = (lblNguoiKhoa != null && Win32Interop.IsWindow(lblNguoiKhoa.Hwnd)) ? (Win32Interop.GetWindowTextFast(lblNguoiKhoa.Hwnd) ?? "").Trim() : "";
+                        if (IsStrictlyApprovedState(confirmBtnText, confirmApprover))
+                        {
+                            approved = true;
+                            Log("Đã xác nhận duyệt thành công ('" + confirmBtnText + "')!");
+                            break;
+                        }
+                    }
+                }
+
+                if (approved) return true;
+                if (!shouldRetry)
+                {
+                    AlertError("Quá thời gian chờ Duyệt", "Không nhận được phản hồi từ bước Duyệt sau " + (timeoutMs / 1000) + " giây. Vui lòng kiểm tra cửa sổ eHospital.");
+                    return false;
+                }
+            }
+
+            AlertError("Duyệt không thành công", "Đã tự động tăng phút " + maxAttempts + " lần nhưng vẫn gặp lỗi thời gian duyệt. Vui lòng kiểm tra lại ngày yêu cầu / ngày thực hiện.");
+            return false;
+        }
+
+        private IntPtr WaitForReviewPopup(int pid, IntPtr mainHwnd, HashSet<IntPtr> beforeSnapshot, int timeoutMs, bool fastMode)
+        {
+            int pollMs = fastMode ? 35 : 80;
+            int elapsed = 0;
+            while (elapsed < timeoutMs)
+            {
+                Thread.Sleep(pollMs);
+                elapsed += pollMs;
+
+                if (fastMode)
+                    WindowCloakManager.SweepPid(pid);
+
+                List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                for (int i = 0; i < topWins.Count; i++)
+                {
+                    IntPtr w = topWins[i];
+                    if (w == mainHwnd || beforeSnapshot.Contains(w)) continue;
+                    if (!Win32Interop.IsWindow(w) || !Win32Interop.IsWindowVisible(w)) continue;
+
+                    List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid);
+                    if (IsLoadingWindow(w, cs))
+                    {
+                        // Reset timeout partially while report is generating
+                        if (elapsed > timeoutMs - 5000) elapsed = timeoutMs - 5000;
+                        continue;
+                    }
+
+                    if (IsBubbleForm(cs))
+                    {
+                        string err = ExtractMessageText(w, cs);
+                        if (!string.IsNullOrEmpty(err) && LooksLikeErrorMessage(err))
+                        {
+                            if (fastMode) WindowCloakManager.EndSession(pid, true);
+                            AlertError("Lỗi khi mở Xem phiếu", err);
+                            return IntPtr.Zero;
+                        }
+                        beforeSnapshot.Add(w);
+                        continue;
+                    }
+
+                    if (LooksLikeReviewPopup(w, cs))
+                    {
+                        Log(fastMode ? "Đã bắt được cửa sổ Xem phiếu (đang ẩn)." : "Đã mở pop-up Xem phiếu.");
+                        return w;
+                    }
+
+                    // Unexpected error MessageBox
+                    string dlgMsg = ExtractMessageText(w, cs);
+                    if (!string.IsNullOrEmpty(dlgMsg) && LooksLikeErrorMessage(dlgMsg))
+                    {
+                        if (fastMode) WindowCloakManager.EndSession(pid, true);
+                        AlertError("Lỗi khi mở Xem phiếu", dlgMsg);
+                        return IntPtr.Zero;
+                    }
+                }
+            }
+
+            if (fastMode) WindowCloakManager.EndSession(pid, true);
+            AlertError("Không thấy pop-up Xem phiếu", "Chờ quá " + (timeoutMs / 1000) + " giây nhưng không thấy cửa sổ xem trước khi in.");
+            return IntPtr.Zero;
+        }
+
+        private bool PerformSignInPopup(IntPtr popupHwnd, IntPtr mainHwnd, IntPtr btnKhoaHwnd, IntPtr lblNguoiKhoaHwnd, int pid, bool signAndPrint, bool fastMode, bool keepPopupOpen, HashSet<IntPtr> baseIgnoreWindows)
+        {
+            string targetLabel = signAndPrint ? "Ký số và in" : "Ký số";
+            int pollMs = fastMode ? 35 : 80;
+            Log("Đang tìm nút '" + targetLabel + "'...");
+
+            // Resolve approval handles ONCE so repeated pre-sign checks take <1ms (zero full-window rescans!)
+            if (mainHwnd != IntPtr.Zero && (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd)))
+            {
+                List<HisControlInfo> mainCs = Win32Interop.ScanWindowControls(mainHwnd, pid);
+                HisControlInfo bk = FindApproveButton(mainCs);
+                HisControlInfo lb = FindControlByName(mainCs, "lbTenNguoiKhoa");
+                btnKhoaHwnd = (bk != null) ? bk.Hwnd : IntPtr.Zero;
+                lblNguoiKhoaHwnd = (lb != null) ? lb.Hwnd : IntPtr.Zero;
+            }
+
+            // Wait up to 12 seconds for buttons to appear and finish loading
+            bool clicked = false;
+            int waitMs = 0;
+            int lastUiaAttemptMs = -1000;
+            while (waitMs < 12000)
+            {
+                if (fastMode)
+                    WindowCloakManager.SweepPid(pid);
+
+                if (!Win32Interop.IsWindow(popupHwnd))
+                {
+                    if (fastMode) WindowCloakManager.EndSession(pid, true);
+                    AlertError("Pop-up đã đóng", "Cửa sổ Xem phiếu đã bị đóng trước khi kịp ký số.");
+                    return false;
+                }
+
+                // If a loading splash is active, wait
+                if (HasActiveLoadingWindow(pid, mainHwnd))
+                {
+                    Thread.Sleep(pollMs);
+                    waitMs += pollMs;
+                    continue;
+                }
+
+                List<HisControlInfo> controls = Win32Interop.ScanWindowControls(popupHwnd, pid);
+                HisControlInfo targetBtn = FindPopupSignButton(controls, signAndPrint);
+                if (targetBtn != null)
+                {
+                    if (targetBtn.Enabled)
+                    {
+                        // Hard Pre-Sign Gate: ensure main HIS window is strictly approved right before clicking Sign!
+                        if (mainHwnd == IntPtr.Zero || !VerifyMainWindowStrictlyApproved(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd))
+                        {
+                            if (fastMode) WindowCloakManager.EndSession(pid, true);
+                            AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Đã chặn thao tác ký số vì ca bệnh chưa được duyệt trên màn hình chính eHospital.");
+                            return false;
+                        }
+                        Thread.Sleep(120);
+                        Log("Bấm '" + targetLabel + "'...");
+                        Win32Interop.ClickControlAsync(targetBtn.Hwnd);
+                        clicked = true;
+                        break;
+                    }
+                }
+                else if (waitMs >= 1000 && (waitMs - lastUiaAttemptMs) >= 150)
+                {
+                    lastUiaAttemptMs = waitMs;
+                    // Hard Pre-Sign Gate before UIA fallback click too!
+                    if (mainHwnd == IntPtr.Zero || !VerifyMainWindowStrictlyApproved(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd))
+                    {
+                        if (fastMode) WindowCloakManager.EndSession(pid, true);
+                        AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Đã chặn thao tác ký số vì ca bệnh chưa được duyệt trên màn hình chính eHospital.");
+                        return false;
+                    }
+                    // Fallback to UI Automation for ToolStripButton / DevExpress BarButtonItem
+                    if (TryClickPopupButtonViaUIA(popupHwnd, signAndPrint, fastMode))
+                    {
+                        Log("Bấm '" + targetLabel + "' (UIA)...");
+                        clicked = true;
+                        break;
+                    }
+                }
+
+                Thread.Sleep(pollMs);
+                waitMs += pollMs;
+            }
+
+            if (!clicked)
+            {
+                if (fastMode) WindowCloakManager.EndSession(pid, true);
+                AlertError("Không tìm thấy nút " + targetLabel, "Không tìm thấy hoặc nút '" + targetLabel + "' đang bị vô hiệu hóa trên cửa sổ Xem phiếu.");
+                return false;
+            }
+
+            // VMRPT09 real flow:
+            //   Click BTNKYSOVAIN/BTNKYSO -> MRPT0206 confirm ("Bạn có muốn ký số tài liệu này?")
+            //   -> Click OK/Yes -> optional MRPT0209/VMRPT08 -> SignFileWithLoading ("Please Wait"/"Loading ...")
+            //   -> TryPrintSignedPdf() (synchronously on UI thread if signAndPrint)
+            //   -> Returns cleanly to enabled/responsive popupHwnd (usually NO second OK dialog!).
+            HashSet<IntPtr> handledDialogs = new HashSet<IntPtr>();
+            if (baseIgnoreWindows != null)
+            {
+                foreach (IntPtr h in baseIgnoreWindows)
+                    handledDialogs.Add(h);
+            }
+            handledDialogs.Add(popupHwnd);
+            if (mainHwnd != IntPtr.Zero)
+                handledDialogs.Add(mainHwnd);
+
+            bool signingTriggered = false;
+            bool signCompleted = false;
+            bool slot1Clicked = false;
+            bool retriedClick = false;
+            int elapsed = 0;
+            const int signTimeoutMs = 30000;
+
+            while (elapsed < signTimeoutMs)
+            {
+                Thread.Sleep(pollMs);
+                elapsed += pollMs;
+
+                if (fastMode)
+                    WindowCloakManager.SweepPid(pid);
+
+                if (!Win32Interop.IsWindow(popupHwnd))
+                {
+                    Log("Hoàn tất! Pop-up đã tự đóng.");
+                    return true;
+                }
+
+                List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                bool currentlyLoading = false;
+                bool clickedConfirmThisTick = false;
+
+                for (int i = 0; i < topWins.Count; i++)
+                {
+                    IntPtr w = topWins[i];
+                    if (w == popupHwnd || (mainHwnd != IntPtr.Zero && w == mainHwnd)) continue;
+                    if (!Win32Interop.IsWindow(w) || !Win32Interop.IsWindowVisible(w)) continue;
+
+                    List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid, 32);
+                    if (IsLoadingWindow(w, cs))
+                    {
+                        signingTriggered = true;
+                        currentlyLoading = true;
+                        continue;
+                    }
+
+                    // If USB Token PIN / password dialog pops up in Fast mode, reveal it immediately!
+                    if (fastMode && Win32Interop.IsSensitivePinOrPasswordDialog(w))
+                    {
+                        WindowCloakManager.EndSession(pid, true);
+                        fastMode = false;
+                        Win32Interop.SetForegroundWindow(w);
+                        Log("Phát hiện hộp thoại nhập PIN/Mật khẩu → Đã hiện lên để bạn nhập.");
+                        signingTriggered = true;
+                        handledDialogs.Add(w);
+                        continue;
+                    }
+
+                    if (handledDialogs.Contains(w)) continue;
+
+                    string text = ExtractMessageText(w, cs);
+                    bool isBubble = IsBubbleForm(cs);
+
+                    // Check signing / printing error first
+                    if (!string.IsNullOrEmpty(text) && LooksLikeSigningError(text))
+                    {
+                        if (fastMode) WindowCloakManager.EndSession(pid, true);
+                        AlertError("Lỗi ở bước Ký số / In", text);
+                        return false;
+                    }
+
+                    // Handle MRPT0206, MRPT0211, MRPT0209, VMRPT08, MRPT0915 confirm/OK dialogs
+                    HisControlInfo okBtn = FindOkOrConfirmButton(cs);
+                    if (!isBubble && okBtn != null)
+                    {
+                        Log("Tự động xác nhận: " + (string.IsNullOrEmpty(text) ? "OK" : Shorten(text, 70)));
+                        Win32Interop.ClickControlAsync(okBtn.Hwnd);
+                        handledDialogs.Add(w);
+                        signingTriggered = true;
+                        clickedConfirmThisTick = true;
+                        Thread.Sleep(fastMode ? 120 : 220);
+                        break;
+                    }
+
+                    // Toast notification indicating success
+                    if (isBubble && IsSuccessSignMessage(text))
+                    {
+                        Log("Nhận thông báo ký thành công!");
+                        CloseToastOrDialog(w, cs);
+                        handledDialogs.Add(w);
+                        signingTriggered = true;
+                    }
+                }
+
+                if (clickedConfirmThisTick)
+                    continue;
+
+                // Some HIS versions expose sub-signature buttons inside PANELKYSO after clicking BTNKYSO
+                if (!signingTriggered && !slot1Clicked && !currentlyLoading && elapsed >= 450 && elapsed <= 2000)
+                {
+                    List<HisControlInfo> popupControls = Win32Interop.ScanWindowControls(popupHwnd, pid);
+                    HisControlInfo slot1 = FindControlByName(popupControls, "TOOLBARKYSO1");
+                    if (slot1 != null && slot1.Visible && slot1.Enabled)
+                    {
+                        if (mainHwnd == IntPtr.Zero || !VerifyMainWindowStrictlyApproved(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd))
+                        {
+                            if (fastMode) WindowCloakManager.EndSession(pid, true);
+                            AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Đã chặn thao tác ký số vì ca bệnh chưa được duyệt trên màn hình chính eHospital.");
+                            return false;
+                        }
+                        Log("Chọn vị trí ký số mặc định (TOOLBARKYSO1)...");
+                        Win32Interop.ClickControlAsync(slot1.Hwnd);
+                        slot1Clicked = true;
+                        elapsed = 0;
+                        continue;
+                    }
+                }
+
+                // Retry clicking sign button once if RPT09 was still finishing OnShow when first click fired
+                if (!signingTriggered && !currentlyLoading && !retriedClick && elapsed >= 1400 && Win32Interop.IsWindowResponsive(popupHwnd, 120))
+                {
+                    List<HisControlInfo> popupControlsRetry = Win32Interop.ScanWindowControls(popupHwnd, pid);
+                    HisControlInfo retryBtn = FindPopupSignButton(popupControlsRetry, signAndPrint);
+                    if (retryBtn != null && retryBtn.Enabled)
+                    {
+                        if (mainHwnd == IntPtr.Zero || !VerifyMainWindowStrictlyApproved(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd))
+                        {
+                            if (fastMode) WindowCloakManager.EndSession(pid, true);
+                            AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Đã chặn thao tác ký số vì ca bệnh chưa được duyệt trên màn hình chính eHospital.");
+                            return false;
+                        }
+                        retriedClick = true;
+                        Log("Thử bấm lại '" + targetLabel + "'...");
+                        Win32Interop.ClickControlAsync(retryBtn.Hwnd);
+                        continue;
+                    }
+                }
+
+                // Completion detection for VMRPT09 when no final OK dialog is shown
+                if (signingTriggered &&
+                    !currentlyLoading &&
+                    !HasActiveLoadingWindow(pid, mainHwnd) &&
+                    !HasOpenModalDialog(pid, mainHwnd, popupHwnd, baseIgnoreWindows) &&
+                    Win32Interop.IsWindowEnabled(popupHwnd) &&
+                    Win32Interop.IsWindowResponsive(popupHwnd, 120))
+                {
+                    // Short settle check to catch late error toast or second prompt
+                    Thread.Sleep(fastMode ? 130 : 250);
+                    if (fastMode) WindowCloakManager.SweepPid(pid);
+
+                    string lateError = FindNewSigningErrorText(pid, mainHwnd, popupHwnd, handledDialogs);
+                    if (!string.IsNullOrEmpty(lateError))
+                    {
+                        if (fastMode) WindowCloakManager.EndSession(pid, true);
+                        AlertError("Lỗi ở bước Ký số / In", lateError);
+                        return false;
+                    }
+
+                    if (HasActiveLoadingWindow(pid, mainHwnd) ||
+                        HasOpenModalDialog(pid, mainHwnd, popupHwnd, baseIgnoreWindows) ||
+                        !Win32Interop.IsWindowEnabled(popupHwnd))
+                    {
+                        continue;
+                    }
+
+                    Log("Ký số" + (signAndPrint ? " & gửi lệnh in" : "") + " đã hoàn tất!");
+                    signCompleted = true;
+                    break;
+                }
+            }
+
+            if (!signingTriggered)
+            {
+                if (fastMode) WindowCloakManager.EndSession(pid, true);
+                AlertError("Quá thời gian chờ Ký số", "Không thấy hộp thoại xác nhận hoặc tiến trình ký số trên cửa sổ Xem phiếu.");
+                return false;
+            }
+
+            if (!signCompleted)
+            {
+                if (fastMode) WindowCloakManager.EndSession(pid, true);
+                AlertError("Quá thời gian chờ Ký số / In", "Tiến trình ký số hoặc in chưa hoàn tất sau " + (signTimeoutMs / 1000) + " giây. Vui lòng kiểm tra hộp thoại PIN / máy in trên eHospital.");
+                return false;
+            }
+
+            if (keepPopupOpen)
+            {
+                if (Win32Interop.IsWindow(popupHwnd))
+                {
+                    Win32Interop.SetForegroundWindow(popupHwnd);
+                }
+                Log("Hoàn tất Ký số! Giữ nguyên cửa sổ Xem phiếu ở giữa màn hình để bạn thao tác in.");
+                return true;
+            }
+
+            // Close Review Popup cleanly and verify it actually closed
+            if (Win32Interop.IsWindow(popupHwnd))
+            {
+                Log("Đóng cửa sổ Xem phiếu...");
+                List<HisControlInfo> finalControls = Win32Interop.ScanWindowControls(popupHwnd, pid);
+                HisControlInfo closeBtn = FindPopupCloseButton(finalControls);
+                if (closeBtn != null)
+                {
+                    Win32Interop.ClickControlAsync(closeBtn.Hwnd);
+                    Thread.Sleep(fastMode ? 120 : 220);
+                }
+                if (Win32Interop.IsWindow(popupHwnd))
+                {
+                    Win32Interop.PostMessage(popupHwnd, Win32Interop.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                }
+
+                int closeWait = 0;
+                while (closeWait < 500 && Win32Interop.IsWindow(popupHwnd) && Win32Interop.IsWindowVisible(popupHwnd))
+                {
+                    Thread.Sleep(40);
+                    closeWait += 40;
+                }
+
+                if (Win32Interop.IsWindow(popupHwnd) && Win32Interop.IsWindowVisible(popupHwnd))
+                {
+                    Log("Cảnh báo: Cửa sổ Xem phiếu chưa tự đóng → Sẽ hiện lại để bạn kiểm tra.");
+                    return false;
+                }
+            }
+
+            Log("Hoàn tất toàn bộ quy trình " + (fastMode ? "[FAST]" : "[CLASSIC]") + " [" + targetLabel + "]!");
+            return true;
+        }
+
+        private bool HasOpenModalDialog(int pid, IntPtr mainHwnd, IntPtr popupHwnd, HashSet<IntPtr> ignoreWindows)
+        {
+            List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+            for (int i = 0; i < topWins.Count; i++)
+            {
+                IntPtr w = topWins[i];
+                if (w == popupHwnd || (mainHwnd != IntPtr.Zero && w == mainHwnd)) continue;
+                if (ignoreWindows != null && ignoreWindows.Contains(w)) continue;
+                if (!Win32Interop.IsWindow(w) || !Win32Interop.IsWindowVisible(w)) continue;
+
+                List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid, 24);
+                if (IsBubbleForm(cs) || IsLoadingWindow(w, cs)) continue;
+                return true;
+            }
+            return false;
+        }
+
+        private string FindNewSigningErrorText(int pid, IntPtr mainHwnd, IntPtr popupHwnd, HashSet<IntPtr> handledDialogs)
+        {
+            List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+            for (int i = 0; i < topWins.Count; i++)
+            {
+                IntPtr w = topWins[i];
+                if (w == popupHwnd || (mainHwnd != IntPtr.Zero && w == mainHwnd)) continue;
+                if (handledDialogs != null && handledDialogs.Contains(w)) continue;
+                if (!Win32Interop.IsWindow(w) || !Win32Interop.IsWindowVisible(w)) continue;
+
+                List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid, 32);
+                if (IsLoadingWindow(w, cs)) continue;
+                string text = ExtractMessageText(w, cs);
+                if (!string.IsNullOrEmpty(text) && LooksLikeSigningError(text))
+                    return text;
+            }
+            return "";
+        }
+
+        // ==================== Feature 2: Multi-window Default Device Watcher ====================
+
+        public void PollDefaultDeviceAcrossWindows()
+        {
+            if (Interlocked.CompareExchange(ref _pollInProgress, 1, 0) != 0)
+                return;
+
+            try
+            {
+                PollDefaultDeviceAcrossWindowsInternal();
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _pollInProgress, 0);
+            }
+        }
+
+        private void PollDefaultDeviceAcrossWindowsInternal()
+        {
+            List<int> pids = Win32Interop.GetRunningHisPids();
+            int totalHisWindows = 0;
+            List<string> discoveredDevices = null;
+            HashSet<IntPtr> seenCombos = new HashSet<IntPtr>();
+            HashSet<IntPtr> seenWindows = new HashSet<IntPtr>();
+
+            for (int pIdx = 0; pIdx < pids.Count; pIdx++)
+            {
+                int pid = pids[pIdx];
+                // Never interfere with a HIS window while a hotkey workflow is actively executing on it
+                if (_runningPids.ContainsKey(pid))
+                {
+                    totalHisWindows++;
+                    continue;
+                }
+
+                List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                for (int wIdx = 0; wIdx < topWins.Count; wIdx++)
+                {
+                    IntPtr w = topWins[wIdx];
+                    seenWindows.Add(w);
+
+                    // Fast-exit if window is currently busy
+                    if (!Win32Interop.IsWindowResponsive(w, 60))
+                        continue;
+
+                    CachedWindowControls cached = null;
+                    bool cacheValid = false;
+                    lock (_comboLock)
+                    {
+                        if (_windowCache.TryGetValue(w, out cached) &&
+                            cached.DeviceCombo != IntPtr.Zero &&
+                            Win32Interop.IsWindow(cached.DeviceCombo) &&
+                            Win32Interop.IsWindowVisible(cached.DeviceCombo))
+                        {
+                            bool hasCaseIdCtrl =
+                                (cached.PatientEntry != IntPtr.Zero && Win32Interop.IsWindow(cached.PatientEntry) && Win32Interop.IsWindowVisible(cached.PatientEntry)) ||
+                                (cached.OrderCombo != IntPtr.Zero && Win32Interop.IsWindow(cached.OrderCombo) && Win32Interop.IsWindowVisible(cached.OrderCombo));
+                            bool hasApproveCtrl =
+                                (cached.ApproveBtn != IntPtr.Zero && Win32Interop.IsWindow(cached.ApproveBtn) && Win32Interop.IsWindowVisible(cached.ApproveBtn));
+                            if (hasCaseIdCtrl && hasApproveCtrl)
+                                cacheValid = true;
+                        }
+                    }
+
+                    if (!cacheValid)
+                    {
+                        List<HisControlInfo> controls = Win32Interop.ScanWindowControls(w, pid);
+                        if (controls.Count == 0 || IsBubbleForm(controls) || IsLoadingWindow(w, controls))
+                            continue;
+
+                        HisControlInfo cboFound = FindDeviceCombo(controls);
+                        HisControlInfo btnKhoaFound = FindApproveButton(controls);
+                        if (btnKhoaFound == null && cboFound == null)
+                            continue;
+
+                        cached = new CachedWindowControls();
+                        cached.DeviceCombo = (cboFound != null) ? cboFound.Hwnd : IntPtr.Zero;
+                        HisControlInfo entFound = FindControlByName(controls, "Entry");
+                        cached.PatientEntry = (entFound != null) ? entFound.Hwnd : IntPtr.Zero;
+                        HisControlInfo ordFound = FindControlByName(controls, "cboSoPhieu");
+                        cached.OrderCombo = (ordFound != null) ? ordFound.Hwnd : IntPtr.Zero;
+                        cached.ApproveBtn = (btnKhoaFound != null) ? btnKhoaFound.Hwnd : IntPtr.Zero;
+                        HisControlInfo xemFound = FindViewButton(controls);
+                        cached.ViewBtn = (xemFound != null) ? xemFound.Hwnd : IntPtr.Zero;
+                        HisControlInfo lblFound = FindControlByName(controls, "lbTenNguoiKhoa");
+                        cached.ApproverLabel = (lblFound != null) ? lblFound.Hwnd : IntPtr.Zero;
+                        if (cached.DeviceCombo != IntPtr.Zero)
+                            cached.LastItems = Win32Interop.ReadComboItems(cached.DeviceCombo);
+
+                        // Only persist cache when all required controls were found (never poison cache on partial scan)
+                        if (cached.DeviceCombo != IntPtr.Zero &&
+                            cached.ApproveBtn != IntPtr.Zero &&
+                            (cached.PatientEntry != IntPtr.Zero || cached.OrderCombo != IntPtr.Zero))
+                        {
+                            lock (_comboLock)
+                            {
+                                _windowCache[w] = cached;
+                            }
+                        }
+                    }
+
+                    totalHisWindows++;
+
+                    if (cached.DeviceCombo == IntPtr.Zero || !Win32Interop.IsWindowVisible(cached.DeviceCombo))
+                        continue;
+
+                    seenCombos.Add(cached.DeviceCombo);
+
+                    // Only re-read ComboBox item list if count changed or empty
+                    IntPtr cntPtr;
+                    int cbCount = -1;
+                    if (Win32Interop.SendMessageTimeout(cached.DeviceCombo, Win32Interop.CB_GETCOUNT, IntPtr.Zero, IntPtr.Zero, Win32Interop.SMTO_ABORTIFHUNG, 60, out cntPtr) != IntPtr.Zero)
+                        cbCount = unchecked((int)cntPtr.ToInt64());
+
+                    if (cached.LastItems == null || cached.LastItems.Count == 0 || (cbCount >= 0 && cbCount != cached.LastItems.Count))
+                        cached.LastItems = Win32Interop.ReadComboItems(cached.DeviceCombo);
+
+                    List<string> items = cached.LastItems;
+                    if (items != null && items.Count > 0 && discoveredDevices == null)
+                        discoveredDevices = items;
+
+                    if (!_config.MasterEnabled || !_config.DefaultDeviceEnabled || string.IsNullOrEmpty(_config.SelectedDevice))
+                        continue;
+
+                    int curSel;
+                    if (!Win32Interop.TryGetComboSelectedIndex(cached.DeviceCombo, out curSel))
+                        continue;
+
+                    string maYTe = (cached.PatientEntry != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.PatientEntry) ?? "").Trim() : "";
+                    string soPhieu = (cached.OrderCombo != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.OrderCombo) ?? "").Trim() : "";
+                    string approveText = (cached.ApproveBtn != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.ApproveBtn) ?? "").Trim() : "";
+                    string approverText = (cached.ApproverLabel != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(cached.ApproverLabel) ?? "").Trim() : "";
+                    bool approved = IsStrictlyApprovedState(approveText, approverText);
+                    bool cboEnabled = Win32Interop.IsWindowEnabled(cached.DeviceCombo);
+
+                    // Re-confirm responsiveness so we never act on blank text returned during a transient hitch
+                    if (!Win32Interop.IsWindowResponsive(w, 60))
+                        continue;
+
+                    string caseKey = maYTe + "|" + soPhieu;
+
+                    ComboTrackState state;
+                    bool shouldSelect = false;
+                    int targetIdx = -1;
+                    lock (_comboLock)
+                    {
+                        if (!_comboStates.TryGetValue(cached.DeviceCombo, out state))
+                        {
+                            state = new ComboTrackState();
+                            _comboStates[cached.DeviceCombo] = state;
+                        }
+
+                        if (caseKey != state.LastCaseKey)
+                        {
+                            state.AppliedForCaseKey = null;
+                            state.ApplyCountForCase = 0;
+                        }
+
+                        if (curSel == -1 && state.LastCurSel >= 0)
+                            state.AppliedForCaseKey = null;
+
+                        state.LastCurSel = curSel;
+                        state.LastCaseKey = caseKey;
+
+                        bool canApply = cboEnabled &&
+                                        !approved &&
+                                        curSel == -1 &&
+                                        caseKey != "|" &&
+                                        state.AppliedForCaseKey != caseKey &&
+                                        state.ApplyCountForCase < 3;
+
+                        if (canApply && items != null)
+                        {
+                            targetIdx = FindDeviceIndex(items, _config.SelectedDevice);
+                            shouldSelect = (targetIdx >= 0);
+                        }
+                    }
+
+                    // Call SelectComboItem OUTSIDE _comboLock so UI thread stalls never block other threads
+                    if (shouldSelect)
+                    {
+                        bool ok = Win32Interop.SelectComboItem(cached.DeviceCombo, targetIdx);
+                        if (ok)
+                        {
+                            lock (_comboLock)
+                            {
+                                ComboTrackState curState;
+                                if (_comboStates.TryGetValue(cached.DeviceCombo, out curState))
+                                {
+                                    curState.AppliedForCaseKey = caseKey;
+                                    curState.LastCurSel = targetIdx;
+                                    curState.ApplyCountForCase++;
+                                }
+                            }
+                            Log("Tự động chọn thiết bị mặc định: '" + items[targetIdx] + "' (ca " + maYTe + " / " + soPhieu + ").");
+                        }
+                    }
+                }
+            }
+
+            // Cleanup closed combo & window handles
+            lock (_comboLock)
+            {
+                List<IntPtr> staleCombos = new List<IntPtr>();
+                foreach (IntPtr h in _comboStates.Keys)
+                {
+                    if (!seenCombos.Contains(h) && !Win32Interop.IsWindow(h))
+                        staleCombos.Add(h);
+                }
+                for (int i = 0; i < staleCombos.Count; i++)
+                    _comboStates.Remove(staleCombos[i]);
+
+                List<IntPtr> staleWins = new List<IntPtr>();
+                foreach (IntPtr w in _windowCache.Keys)
+                {
+                    if (!seenWindows.Contains(w) && !Win32Interop.IsWindow(w))
+                        staleWins.Add(w);
+                }
+                for (int i = 0; i < staleWins.Count; i++)
+                    _windowCache.Remove(staleWins[i]);
+            }
+
+            if (totalHisWindows != _lastWindowCount)
+            {
+                _lastWindowCount = totalHisWindows;
+                Action<int> countHandler = ConnectedWindowCountChanged;
+                if (countHandler != null) countHandler(totalHisWindows);
+            }
+
+            if (discoveredDevices != null && discoveredDevices.Count > 0)
+            {
+                if (!ListsEqual(_config.CachedDevices, discoveredDevices))
+                {
+                    _config.UpdateCachedDevices(discoveredDevices);
+                    Action<List<string>> devHandler = DevicesDiscovered;
+                    if (devHandler != null) devHandler(new List<string>(discoveredDevices));
+                }
+            }
+        }
+
+        public List<string> RefreshDevicesNow()
+        {
+            return RefreshDevicesNow(true);
+        }
+
+        public List<string> RefreshDevicesNow(bool saveConfig)
+        {
+            List<int> pids = Win32Interop.GetRunningHisPids();
+            for (int pIdx = 0; pIdx < pids.Count; pIdx++)
+            {
+                List<IntPtr> wins = Win32Interop.GetTopLevelWindowsForPid(pids[pIdx]);
+                for (int wIdx = 0; wIdx < wins.Count; wIdx++)
+                {
+                    List<HisControlInfo> controls = Win32Interop.ScanWindowControls(wins[wIdx], pids[pIdx]);
+                    HisControlInfo cbo = FindDeviceCombo(controls);
+                    if (cbo != null)
+                    {
+                        List<string> items = Win32Interop.ReadComboItems(cbo.Hwnd);
+                        if (items.Count > 0)
+                        {
+                            if (saveConfig)
+                            {
+                                _config.UpdateCachedDevices(items);
+                                Action<List<string>> devHandler = DevicesDiscovered;
+                                if (devHandler != null) devHandler(new List<string>(items));
+                            }
+                            return items;
+                        }
+                    }
+                }
+            }
+            return new List<string>(_config.CachedDevices);
+        }
+
+        public List<HisWindowSummary> InspectLiveWindowsReadOnly()
+        {
+            List<HisWindowSummary> summaries = new List<HisWindowSummary>();
+            List<int> pids = Win32Interop.GetRunningHisPids();
+            for (int pIdx = 0; pIdx < pids.Count; pIdx++)
+            {
+                int pid = pids[pIdx];
+                List<IntPtr> wins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                for (int wIdx = 0; wIdx < wins.Count; wIdx++)
+                {
+                    IntPtr w = wins[wIdx];
+                    List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid);
+                    if (IsBubbleForm(cs) || IsLoadingWindow(w, cs)) continue;
+
+                    HisControlInfo btnKhoa = FindApproveButton(cs);
+                    HisControlInfo btnXem = FindViewButton(cs);
+                    HisControlInfo cbo = FindDeviceCombo(cs);
+                    HisControlInfo dateEntry = FindApprovalDateEntry(cs);
+                    HisControlInfo lblNguoiKhoa = FindControlByName(cs, "lbTenNguoiKhoa");
+
+                    if (btnKhoa == null && cbo == null) continue;
+
+                    HisWindowSummary s = new HisWindowSummary();
+                    s.Pid = pid;
+                    s.Hwnd = w;
+                    s.Title = GetControlText(cs, "lbHeader");
+                    if (string.IsNullOrEmpty(s.Title)) s.Title = Win32Interop.GetWindowTextFast(w);
+                    s.PatientCode = GetControlText(cs, "Entry");
+                    s.OrderCode = GetControlText(cs, "cboSoPhieu");
+                    s.ApproveButtonText = btnKhoa != null ? btnKhoa.Text : "";
+                    s.IsApproved = IsAlreadyApproved(btnKhoa, btnXem, lblNguoiKhoa);
+                    s.HasDateEntry = (dateEntry != null);
+                    s.HasDeviceCombo = (cbo != null);
+                    s.HasViewButton = (btnXem != null);
+                    s.HasSaveButton = (FindSaveButton(cs) != null);
+                    if (cbo != null)
+                    {
+                        List<string> items = Win32Interop.ReadComboItems(cbo.Hwnd);
+                        s.DeviceCount = items.Count;
+                        int cur = Win32Interop.GetComboSelectedIndex(cbo.Hwnd);
+                        s.DeviceComboText = (cur >= 0 && cur < items.Count) ? items[cur] : "";
+                    }
+                    summaries.Add(s);
+                }
+            }
+            return summaries;
+        }
+
+        // ==================== Control Finding Helpers ====================
+
+        public static HisControlInfo FindControlByName(List<HisControlInfo> controls, string name)
+        {
+            HisControlInfo hiddenFallback = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                if (string.Equals(controls[i].ControlName, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (controls[i].Visible)
+                        return controls[i];
+                    if (hiddenFallback == null)
+                        hiddenFallback = controls[i];
+                }
+            }
+            return hiddenFallback;
+        }
+
+        public static HisControlInfo FindSaveButton(List<HisControlInfo> controls)
+        {
+            HisControlInfo byName = FindControlByName(controls, "LOGT_btnLuu");
+            if (byName != null) return byName;
+
+            HisControlInfo hiddenFallback = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                if (c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string t = (c.Text ?? "").Trim();
+                    if (string.Equals(t, "Lưu", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (c.Visible) return c;
+                        if (hiddenFallback == null) hiddenFallback = c;
+                    }
+                }
+            }
+            return hiddenFallback;
+        }
+
+        public static HisControlInfo FindApproveButton(List<HisControlInfo> controls)
+        {
+            HisControlInfo byName = FindControlByName(controls, "LOGT_btnKhoa");
+            if (byName != null) return byName;
+
+            HisControlInfo hiddenFallback = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                if (c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string t = (c.Text ?? "").Trim();
+                    if (string.Equals(t, "Duyệt", StringComparison.OrdinalIgnoreCase) ||
+                        IsUnapproveText(t))
+                    {
+                        if (c.Visible) return c;
+                        if (hiddenFallback == null) hiddenFallback = c;
+                    }
+                }
+            }
+            return hiddenFallback;
+        }
+
+        public static HisControlInfo FindViewButton(List<HisControlInfo> controls)
+        {
+            HisControlInfo byName = FindControlByName(controls, "btnXem");
+            if (byName != null) return byName;
+
+            HisControlInfo hiddenFallback = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                if (c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string t = (c.Text ?? "").Trim();
+                    if (string.Equals(t, "Xem phiếu", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (c.Visible) return c;
+                        if (hiddenFallback == null) hiddenFallback = c;
+                    }
+                }
+            }
+            return hiddenFallback;
+        }
+
+        public static HisControlInfo FindApprovalDateEntry(List<HisControlInfo> controls)
+        {
+            HisControlInfo hiddenFallback = null;
+            for (int p = 0; p < controls.Count; p++)
+            {
+                HisControlInfo parent = controls[p];
+                if (!string.Equals(parent.ControlName, "datNGAYKHOADULIEU", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    HisControlInfo c = controls[i];
+                    if (c.ParentHwnd == parent.Hwnd &&
+                        (string.Equals(c.ControlName, "dateEntry", StringComparison.OrdinalIgnoreCase) ||
+                         c.ClassName.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        if (parent.Visible && c.Visible)
+                            return c;
+                        if (hiddenFallback == null)
+                            hiddenFallback = c;
+                    }
+                }
+            }
+            if (hiddenFallback != null)
+                return hiddenFallback;
+
+            // Spatial fallback: Edit box immediately to the right of "Ngày duyệt" label
+            HisControlInfo label = FindControlByName(controls, "lbNGAYKHOADULIEU");
+            if (label == null)
+            {
+                HisControlInfo hiddenLabel = null;
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    if (string.Equals((controls[i].Text ?? "").Trim(), "Ngày duyệt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (controls[i].Visible)
+                        {
+                            label = controls[i];
+                            break;
+                        }
+                        if (hiddenLabel == null)
+                            hiddenLabel = controls[i];
+                    }
+                }
+                if (label == null) label = hiddenLabel;
+            }
+            if (label != null)
+            {
+                int rowTol = (int)Math.Round(15 * GetScaleForControls(controls));
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    HisControlInfo c = controls[i];
+                    if (c.ClassName.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        Math.Abs(c.Rect.Top - label.Rect.Top) <= rowTol &&
+                        c.Rect.Left >= label.Rect.Left)
+                    {
+                        if (c.Visible)
+                            return c;
+                        if (hiddenFallback == null)
+                            hiddenFallback = c;
+                    }
+                }
+            }
+            return hiddenFallback;
+        }
+
+        public static HisControlInfo FindDeviceCombo(List<HisControlInfo> controls)
+        {
+            HisControlInfo hiddenFallback = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                if (!string.IsNullOrEmpty(c.ControlName) &&
+                    c.ControlName.StartsWith("cboThietBi", StringComparison.OrdinalIgnoreCase) &&
+                    c.ClassName.IndexOf("COMBOBOX", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (c.Visible)
+                        return c;
+                    if (hiddenFallback == null)
+                        hiddenFallback = c;
+                }
+            }
+            if (hiddenFallback != null)
+                return hiddenFallback;
+
+            // Spatial fallback: ComboBox to the right of "Thiết bị" label
+            HisControlInfo label = null;
+            HisControlInfo hiddenLabel = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                if (string.Equals((controls[i].Text ?? "").Trim(), "Thiết bị", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (controls[i].Visible)
+                    {
+                        label = controls[i];
+                        break;
+                    }
+                    if (hiddenLabel == null)
+                        hiddenLabel = controls[i];
+                }
+            }
+            if (label == null) label = hiddenLabel;
+            if (label != null)
+            {
+                int rowTol = (int)Math.Round(15 * GetScaleForControls(controls));
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    HisControlInfo c = controls[i];
+                    if (c.ClassName.IndexOf("COMBOBOX", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        Math.Abs(c.Rect.Top - label.Rect.Top) <= rowTol &&
+                        c.Rect.Left >= label.Rect.Left)
+                    {
+                        if (c.Visible)
+                            return c;
+                        if (hiddenFallback == null)
+                            hiddenFallback = c;
+                    }
+                }
+            }
+            return hiddenFallback;
+        }
+
+        private static float GetScaleForControls(List<HisControlInfo> controls)
+        {
+            if (controls != null && controls.Count > 0 && controls[0].Hwnd != IntPtr.Zero)
+                return HisQuickHistory.Win32Helper.GetDpiScaleForWindow(controls[0].Hwnd);
+            return HisQuickHistory.Win32Helper.GetSystemDpiScale();
+        }
+
+        private static HisControlInfo FindPopupSignButton(List<HisControlInfo> controls, bool signAndPrint)
+        {
+            HisControlInfo hiddenFallback = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                string name = (c.ControlName ?? "").Trim();
+                string text = (c.Text ?? "").Trim();
+                bool match = false;
+                if (signAndPrint)
+                {
+                    match = string.Equals(name, "BTNKYSOVAIN", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(text, "Ký số và in", StringComparison.OrdinalIgnoreCase) ||
+                            text.IndexOf("Ký số và in", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+                else
+                {
+                    match = string.Equals(name, "BTNKYSO", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(text, "Ký số", StringComparison.OrdinalIgnoreCase);
+                }
+                if (match)
+                {
+                    if (c.Visible) return c;
+                    if (hiddenFallback == null) hiddenFallback = c;
+                }
+            }
+            return hiddenFallback;
+        }
+
+        private static HisControlInfo FindPopupCloseButton(List<HisControlInfo> controls)
+        {
+            string[] names = new string[] { "btnDong", "BTN_DONG", "BTNDONG", "btnClose" };
+            for (int n = 0; n < names.Length; n++)
+            {
+                HisControlInfo c = FindControlByName(controls, names[n]);
+                if (c != null && c.Visible) return c;
+            }
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                if (c.Visible && c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string t = (c.Text ?? "").Trim();
+                    if (string.Equals(t, "Đóng", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(t, "Close", StringComparison.OrdinalIgnoreCase))
+                        return c;
+                }
+            }
+            return null;
+        }
+
+        private static HisControlInfo FindOkOrConfirmButton(List<HisControlInfo> controls)
+        {
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                if (!c.Visible || !c.Enabled) continue;
+                string name = (c.ControlName ?? "").Trim();
+                string text = (c.Text ?? "").Trim();
+                if (string.Equals(name, "OKButton", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(text, "OK", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(text, "Đồng ý", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(text, "Yes", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(text, "Có", StringComparison.OrdinalIgnoreCase))
+                    return c;
+            }
+            return null;
+        }
+
+        private static HisControlInfo FindYesButton(List<HisControlInfo> controls)
+        {
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                if (!c.Visible || !c.Enabled) continue;
+                string text = (c.Text ?? "").Trim();
+                if (string.Equals(text, "Yes", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(text, "Có", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(text, "Đồng ý", StringComparison.OrdinalIgnoreCase))
+                    return c;
+            }
+            return null;
+        }
+
+        private static bool TryClickPopupButtonViaUIA(IntPtr popupHwnd, bool signAndPrint, bool fastMode)
+        {
+            if (popupHwnd == IntPtr.Zero || !Win32Interop.IsWindowResponsive(popupHwnd, 120))
+                return false;
+
+            try
+            {
+                Task<bool> uiaTask = Task.Run(delegate()
+                {
+                    try
+                    {
+                        AutomationElement root = AutomationElement.FromHandle(popupHwnd);
+                        if (root == null) return false;
+                        OrCondition btnCond = new OrCondition(
+                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+                        AutomationElementCollection all = root.FindAll(TreeScope.Descendants, btnCond);
+                        for (int i = 0; i < all.Count; i++)
+                        {
+                            AutomationElement el = all[i];
+                            string name = (el.Current.Name ?? "").Trim();
+                            bool match = signAndPrint
+                                ? (name.IndexOf("Ký số và in", StringComparison.OrdinalIgnoreCase) >= 0)
+                                : string.Equals(name, "Ký số", StringComparison.OrdinalIgnoreCase);
+
+                            if (!match || !el.Current.IsEnabled) continue;
+
+                            object patternObj;
+                            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out patternObj))
+                            {
+                                ((InvokePattern)patternObj).Invoke();
+                                return true;
+                            }
+
+                            if (!fastMode)
+                            {
+                                System.Windows.Rect rect = el.Current.BoundingRectangle;
+                                if (!rect.IsEmpty && rect.Width > 0 && rect.Height > 0)
+                                {
+                                    int cx = (int)(rect.Left + rect.Width / 2);
+                                    int cy = (int)(rect.Top + rect.Height / 2);
+                                    Win32Interop.PhysicalClickScreenPoint(cx, cy);
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                    return false;
+                });
+
+                if (uiaTask.Wait(1500))
+                    return uiaTask.Result;
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        private static bool LooksLikeReviewPopup(IntPtr hwnd, List<HisControlInfo> controls)
+        {
+            if (FindApproveButton(controls) != null)
+                return false;
+
+            if (FindPopupSignButton(controls, true) != null || FindPopupSignButton(controls, false) != null)
+                return true;
+
+            string title = (Win32Interop.GetWindowTextFast(hwnd) ?? "").Trim();
+            if (title.IndexOf("RPT09", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                title.IndexOf("Xem phiếu", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+
+            return false;
+        }
+
+        public static bool IsStrictlyApprovedState(string approveBtnText, string approverLabelText)
+        {
+            string btn = (approveBtnText ?? "").Trim();
+            return IsUnapproveText(btn);
+        }
+
+        private static bool FindMainHisApprovalHandles(int pid, IntPtr excludeHwnd, out IntPtr mainHwnd, out IntPtr btnKhoaHwnd, out IntPtr lblNguoiKhoaHwnd)
+        {
+            mainHwnd = IntPtr.Zero;
+            btnKhoaHwnd = IntPtr.Zero;
+            lblNguoiKhoaHwnd = IntPtr.Zero;
+
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                if (attempt > 0) Thread.Sleep(60);
+                List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                for (int i = 0; i < topWins.Count; i++)
+                {
+                    IntPtr w = topWins[i];
+                    if (w == excludeHwnd) continue;
+                    List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid);
+                    HisControlInfo bk = FindApproveButton(cs);
+                    if (bk != null)
+                    {
+                        HisControlInfo lb = FindControlByName(cs, "lbTenNguoiKhoa");
+                        mainHwnd = w;
+                        btnKhoaHwnd = bk.Hwnd;
+                        lblNguoiKhoaHwnd = (lb != null) ? lb.Hwnd : IntPtr.Zero;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool VerifyMainWindowStrictlyApproved(IntPtr mainHwnd, int pid, IntPtr btnKhoaHwnd, IntPtr lblNguoiKhoaHwnd)
+        {
+            if (mainHwnd == IntPtr.Zero || !Win32Interop.IsWindow(mainHwnd))
+                return false;
+
+            if (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd))
+            {
+                List<HisControlInfo> cs = Win32Interop.ScanWindowControls(mainHwnd, pid);
+                HisControlInfo bk = FindApproveButton(cs);
+                HisControlInfo lb = FindControlByName(cs, "lbTenNguoiKhoa");
+                btnKhoaHwnd = (bk != null) ? bk.Hwnd : IntPtr.Zero;
+                lblNguoiKhoaHwnd = (lb != null) ? lb.Hwnd : IntPtr.Zero;
+            }
+
+            string btnText = (btnKhoaHwnd != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(btnKhoaHwnd) ?? "").Trim() : "";
+            string approverText = (lblNguoiKhoaHwnd != IntPtr.Zero && Win32Interop.IsWindow(lblNguoiKhoaHwnd)) ? (Win32Interop.GetWindowTextFast(lblNguoiKhoaHwnd) ?? "").Trim() : "";
+            return IsStrictlyApprovedState(btnText, approverText);
+        }
+
+        private static bool IsAlreadyApproved(HisControlInfo btnKhoa, HisControlInfo btnXem, HisControlInfo lblNguoiKhoa)
+        {
+            string btnText = (btnKhoa != null && Win32Interop.IsWindow(btnKhoa.Hwnd)) ? (Win32Interop.GetWindowTextFast(btnKhoa.Hwnd) ?? "").Trim() : "";
+            string approverText = (lblNguoiKhoa != null && Win32Interop.IsWindow(lblNguoiKhoa.Hwnd)) ? (Win32Interop.GetWindowTextFast(lblNguoiKhoa.Hwnd) ?? "").Trim() : "";
+            return IsStrictlyApprovedState(btnText, approverText);
+        }
+
+        private static bool IsUnapproveText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            string t = text.Trim();
+            return string.Equals(t, "Bỏ duyệt", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(t, "Hủy duyệt", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(t, "Huỷ duyệt", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsBubbleForm(List<HisControlInfo> controls)
+        {
+            bool hasLblMessage = false;
+            bool hasBtnClose = false;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                string nm = controls[i].ControlName ?? "";
+                if (string.Equals(nm, "lblMessage", StringComparison.OrdinalIgnoreCase))
+                    hasLblMessage = true;
+                else if (string.Equals(nm, "btnClose", StringComparison.OrdinalIgnoreCase))
+                    hasBtnClose = true;
+            }
+            return hasLblMessage && (controls.Count <= 12 || hasBtnClose);
+        }
+
+        private static bool IsLoadingWindow(IntPtr hwnd, List<HisControlInfo> controls)
+        {
+            string title = (Win32Interop.GetWindowTextFast(hwnd) ?? "").Trim();
+            if (title.IndexOf("Please Wait", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                title.IndexOf("Loading", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                title.IndexOf("Vui lòng đợi", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
+
+            for (int i = 0; i < controls.Count; i++)
+            {
+                string t = (controls[i].Text ?? "").Trim();
+                if (t.IndexOf("Loading ...", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    t.IndexOf("Please Wait", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    t.IndexOf("Vui lòng đợi", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool HasActiveLoadingWindow(int pid)
+        {
+            return HasActiveLoadingWindow(pid, IntPtr.Zero);
+        }
+
+        private static bool HasActiveLoadingWindow(int pid, IntPtr excludeMainHwnd)
+        {
+            List<IntPtr> wins = Win32Interop.GetTopLevelWindowsForPid(pid);
+            for (int i = 0; i < wins.Count; i++)
+            {
+                IntPtr w = wins[i];
+                if (w == excludeMainHwnd) continue;
+
+                string title = (Win32Interop.GetWindowTextFast(w) ?? "").Trim();
+                if (title.IndexOf("Please Wait", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    title.IndexOf("Loading", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    title.IndexOf("Vui lòng đợi", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+
+                float sScale = HisQuickHistory.Win32Helper.GetDpiScaleForWindow(w);
+                Win32Interop.RECT rc;
+                if (Win32Interop.GetWindowRect(w, out rc) && rc.Width > (int)(700 * sScale) && rc.Height > (int)(500 * sScale))
+                    continue;
+
+                List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid, 16);
+                if (IsLoadingWindow(w, cs))
+                    return true;
+            }
+            return false;
+        }
+
+        private static void CloseAllBubbleForms(int pid)
+        {
+            CloseAllBubbleForms(pid, IntPtr.Zero);
+        }
+
+        private static void CloseAllBubbleForms(int pid, IntPtr excludeMainHwnd)
+        {
+            List<IntPtr> wins = Win32Interop.GetTopLevelWindowsForPid(pid);
+            for (int i = 0; i < wins.Count; i++)
+            {
+                IntPtr w = wins[i];
+                if (w == excludeMainHwnd) continue;
+
+                float sScale = HisQuickHistory.Win32Helper.GetDpiScaleForWindow(w);
+                Win32Interop.RECT rc;
+                if (Win32Interop.GetWindowRect(w, out rc) && (rc.Width > (int)(750 * sScale) || rc.Height > (int)(400 * sScale)))
+                    continue;
+
+                List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid, 16);
+                if (IsBubbleForm(cs))
+                {
+                    CloseToastOrDialog(w, cs);
+                }
+            }
+        }
+
+        private static void CloseToastOrDialog(IntPtr hwnd, List<HisControlInfo> controls)
+        {
+            HisControlInfo btnClose = FindControlByName(controls, "btnClose");
+            if (btnClose != null)
+            {
+                Win32Interop.ClickControlAsync(btnClose.Hwnd);
+                Thread.Sleep(50);
+            }
+            if (Win32Interop.IsWindow(hwnd))
+            {
+                Win32Interop.PostMessage(hwnd, Win32Interop.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            }
+        }
+
+        private static string ExtractMessageText(IntPtr hwnd, List<HisControlInfo> controls)
+        {
+            HisControlInfo lblMsg = FindControlByName(controls, "lblMessage");
+            if (lblMsg != null && !string.IsNullOrEmpty(lblMsg.Text))
+                return lblMsg.Text.Trim();
+
+            List<string> parts = new List<string>();
+            for (int i = 0; i < controls.Count; i++)
+            {
+                HisControlInfo c = controls[i];
+                if (c.ClassName.IndexOf("STATIC", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string t = (c.Text ?? "").Trim();
+                    if (t.Length > 2)
+                        parts.Add(t);
+                }
+            }
+            if (parts.Count > 0)
+                return string.Join(" ", parts.ToArray());
+
+            return "";
+        }
+
+        private static bool IsYesNoConfirmDialog(IntPtr hwnd, List<HisControlInfo> controls, string msgText)
+        {
+            string title = (Win32Interop.GetWindowTextFast(hwnd) ?? "").Trim();
+            bool hasYes = FindYesButton(controls) != null;
+            if (!hasYes) return false;
+            if (LooksLikeErrorMessage(msgText)) return false;
+            return title.IndexOf("XÁC NHẬN", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   title.IndexOf("CONFIRM", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsCase1ApprovalTimeError(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return false;
+            return msg.IndexOf("Thời gian duyệt phải lớn hơn", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsSuccessSaveMessage(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return false;
+            if (msg.IndexOf("không thành công", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("lỗi", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("thất bại", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            return msg.IndexOf("thành công", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   msg.IndexOf("successfully", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool IsSuccessApprovalMessage(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return false;
+            if (msg.IndexOf("không thành công", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("lỗi", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("thất bại", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("không thể", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                msg.IndexOf("không được", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            return msg.IndexOf("Duyệt thành công", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   msg.IndexOf("thành công", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsSuccessSignMessage(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return false;
+            return msg.IndexOf("Ký tài liệu thành công", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   msg.IndexOf("Ký thành công", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool LooksLikeErrorMessage(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return false;
+            string[] keywords = new string[] {
+                "lỗi", "không thể", "không được", "chưa ", "vượt ", "thất bại", "phải lớn hơn", "bắt buộc", "khóa"
+            };
+            for (int i = 0; i < keywords.Length; i++)
+            {
+                if (msg.IndexOf(keywords[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool LooksLikeSigningError(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return false;
+            string[] keywords = new string[] {
+                "thất bại", "có lỗi", "lỗi", "không thể", "không được phân quyền", "không được phép",
+                "chưa đăng ký", "không tìm thấy", "bản nháp", "chưa cấu hình", "không để trống",
+                "in không thành công"
+            };
+            for (int i = 0; i < keywords.Length; i++)
+            {
+                if (msg.IndexOf(keywords[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
+        private static string GetControlText(List<HisControlInfo> controls, string name)
+        {
+            HisControlInfo c = FindControlByName(controls, name);
+            return c != null ? (c.Text ?? "").Trim() : "";
+        }
+
+        private static int FindDeviceIndex(List<string> items, string target)
+        {
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (string.Equals(items[i], target, StringComparison.Ordinal))
+                    return i;
+            }
+            string trimmed = target.Trim();
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (string.Equals((items[i] ?? "").Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+            return -1;
+        }
+
+        private static bool ListsEqual(List<string> a, List<string> b)
+        {
+            if (a == null && b == null) return true;
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (!string.Equals(a[i], b[i], StringComparison.Ordinal))
+                    return false;
+            }
+            return true;
+        }
+
+        private static string Shorten(string s, int maxLen)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            s = s.Replace("\r", " ").Replace("\n", " ").Trim();
+            if (s.Length <= maxLen) return s;
+            return s.Substring(0, maxLen) + "...";
+        }
+    }
+}
