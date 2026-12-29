@@ -1221,6 +1221,43 @@ namespace HisHotkey
                 report.AppendLine((swapOk ? "[PASS]" : "[FAIL]") + " 6c. Safe staged PE/SHA-256 verification & atomic swap");
                 if (!swapOk) allPassed = false;
 
+                string cb1 = AutoUpdateManager.AppendCacheBuster("https://github.com/bscongluanbui/HisHotkey/releases/latest/download/version.json", 12345);
+                string cb2 = AutoUpdateManager.AppendCacheBuster("https://example.com/v.json?a=1", 12345);
+                string signedUrl = "https://release-assets.githubusercontent.com/x?sig=abc";
+                string cb3 = AutoUpdateManager.AppendCacheBuster(signedUrl, 12345);
+                bool cbOk = cb1.EndsWith("?_ts=12345", StringComparison.Ordinal) &&
+                            cb2.EndsWith("&_ts=12345", StringComparison.Ordinal) &&
+                            cb3 == signedUrl;
+
+                string ghUrl = "https://github.com/bscongluanbui/HisHotkey/releases/latest/download/version.json";
+                bool fbOk =
+                    AutoUpdateManager.ShouldFallbackToGithubApi(ghUrl, false, false, "The operation has timed out", true) &&
+                    !AutoUpdateManager.ShouldFallbackToGithubApi(ghUrl, false, true, "Name resolution failure", true) &&
+                    !AutoUpdateManager.ShouldFallbackToGithubApi(ghUrl, false, false, "The operation has timed out", false) &&
+                    AutoUpdateManager.ShouldFallbackToGithubApi(ghUrl, true, false, "404", false) &&
+                    !AutoUpdateManager.ShouldFallbackToGithubApi("https://example.com/version.json", true, false, "404", true);
+
+                bool tlsOk = true;
+                System.Net.SecurityProtocolType prevProto = System.Net.ServicePointManager.SecurityProtocol;
+                try
+                {
+                    System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.SystemDefault;
+                    AutoUpdateManager.EnsureTlsConfigured();
+                    tlsOk = (System.Net.ServicePointManager.SecurityProtocol == System.Net.SecurityProtocolType.SystemDefault);
+                }
+                catch
+                {
+                    tlsOk = false;
+                }
+                finally
+                {
+                    try { System.Net.ServicePointManager.SecurityProtocol = prevProto; } catch { }
+                }
+
+                bool test6dOk = cbOk && fbOk && tlsOk;
+                report.AppendLine((test6dOk ? "[PASS]" : "[FAIL]") + " 6d. Update cache-buster, API fallback policy & TLS default (CB=" + cbOk + " FB=" + fbOk + " TLS=" + tlsOk + ")");
+                if (!test6dOk) allPassed = false;
+
                 // 7. Workflow optimization tests (1-shot date, auto status, config)
                 report.AppendLine("=== 7. WORKFLOW OPTIMIZATION TESTS ===");
                 DateTime t1, t2, t3;

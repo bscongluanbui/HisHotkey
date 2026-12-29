@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.Cache;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -43,7 +44,8 @@ namespace HisHotkey
     {
         private const int InitialCheckDelayMs = 12000;
         private const int PeriodicCheckIntervalMs = 4 * 60 * 60 * 1000;
-        private const int ManifestTimeoutMs = 8000;
+        private const int BackgroundManifestTimeoutMs = 8000;
+        private const int ManualManifestTimeoutMs = 15000;
         private const int DownloadTimeoutMs = 60000;
         private const long MinExeSizeBytes = 4096;
         private const long MaxExeSizeBytes = 50L * 1024L * 1024L;
@@ -623,30 +625,75 @@ namespace HisHotkey
             });
         }
 
-        private void CheckAndStageWorker(bool userInitiated)
+        public static void EnsureTlsConfigured()
         {
             try
             {
-                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
+                SecurityProtocolType cur = ServicePointManager.SecurityProtocol;
+                if (cur != SecurityProtocolType.SystemDefault && (((int)cur & 3072) == 0))
+                {
+                    ServicePointManager.SecurityProtocol = cur | (SecurityProtocolType)3072; // TLS 1.2
+                }
             }
             catch { }
+        }
+
+        public static string AppendCacheBuster(string url, long unixSeconds)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return url ?? "";
+            if (url.IndexOf("sig=", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                url.IndexOf("jwt=", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                url.IndexOf("X-Amz-Signature", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                url.IndexOf("_ts=", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return url;
+            }
+            return url + (url.IndexOf('?') >= 0 ? "&_ts=" : "?_ts=") + unixSeconds;
+        }
+
+        public static bool ShouldFallbackToGithubApi(string manifestUrl, bool isHttp404, bool isDnsFailure, string fetchErr, bool userInitiated)
+        {
+            if (string.IsNullOrEmpty(manifestUrl) ||
+                manifestUrl.IndexOf("github.com/bscongluanbui/HisHotkey", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                return false;
+            }
+            if (isDnsFailure)
+                return false;
+            return isHttp404 || string.IsNullOrEmpty(fetchErr) || userInitiated;
+        }
+
+        private void CheckAndStageWorker(bool userInitiated)
+        {
+            EnsureTlsConfigured();
 
             string manifestUrl = (_config != null && !string.IsNullOrWhiteSpace(_config.UpdateManifestUrl))
                 ? _config.UpdateManifestUrl.Trim()
                 : AppConfig.DefaultUpdateManifestUrl;
 
+            int timeoutMs = userInitiated ? ManualManifestTimeoutMs : BackgroundManifestTimeoutMs;
+            long unixSec = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            string requestUrl = AppendCacheBuster(manifestUrl, unixSec);
+
             UpdateManifest manifest = null;
             string fetchErr = "";
             bool isHttp404 = false;
+            bool isDnsFailure = false;
+            bool isTimeout = false;
 
             try
             {
-                string json = DownloadStringWithTimeout(manifestUrl, ManifestTimeoutMs);
+                string json = DownloadStringWithTimeout(requestUrl, timeoutMs, false);
                 manifest = ParseManifestJson(json);
             }
             catch (WebException wex)
             {
                 fetchErr = wex.Message;
+                if (wex.Status == WebExceptionStatus.NameResolutionFailure)
+                    isDnsFailure = true;
+                if (wex.Status == WebExceptionStatus.Timeout)
+                    isTimeout = true;
                 HttpWebResponse httpResp = wex.Response as HttpWebResponse;
                 if (httpResp != null && httpResp.StatusCode == HttpStatusCode.NotFound)
                     isHttp404 = true;
@@ -656,12 +703,34 @@ namespace HisHotkey
                 fetchErr = ex.Message;
             }
 
-            if (manifest == null && (isHttp404 || string.IsNullOrEmpty(fetchErr)) &&
-                manifestUrl.IndexOf("github.com/bscongluanbui/HisHotkey", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (manifest == null && userInitiated && !_disposed && isTimeout)
+            {
+                Thread.Sleep(300);
+                if (!_disposed)
+                {
+                    try
+                    {
+                        string retryJson = DownloadStringWithTimeout(AppendCacheBuster(manifestUrl, unixSec + 1), timeoutMs, true);
+                        manifest = ParseManifestJson(retryJson);
+                    }
+                    catch (WebException wexRetry)
+                    {
+                        if (wexRetry.Status == WebExceptionStatus.NameResolutionFailure)
+                            isDnsFailure = true;
+                        HttpWebResponse httpRetry = wexRetry.Response as HttpWebResponse;
+                        if (httpRetry != null && httpRetry.StatusCode == HttpStatusCode.NotFound)
+                            isHttp404 = true;
+                    }
+                    catch { }
+                }
+            }
+
+            if (manifest == null && !_disposed &&
+                ShouldFallbackToGithubApi(manifestUrl, isHttp404, isDnsFailure, fetchErr, userInitiated))
             {
                 try
                 {
-                    string apiJson = DownloadStringWithTimeout(AppConfig.DefaultGithubReleasesApiUrl, ManifestTimeoutMs);
+                    string apiJson = DownloadStringWithTimeout(AppConfig.DefaultGithubReleasesApiUrl, timeoutMs, false);
                     manifest = ParseGithubReleaseJson(apiJson);
                 }
                 catch (Exception exApi)
@@ -674,9 +743,13 @@ namespace HisHotkey
             {
                 if (userInitiated)
                 {
-                    string msg = string.IsNullOrEmpty(fetchErr)
-                        ? "Không đọc được thông tin phiên bản từ server."
-                        : ("Không kết nối được server cập nhật (" + fetchErr + ")");
+                    string msg;
+                    if (isTimeout)
+                        msg = "Không kết nối được server cập nhật (quá thời gian chờ — vui lòng thử lại sau ít giây)";
+                    else if (string.IsNullOrEmpty(fetchErr))
+                        msg = "Không đọc được thông tin phiên bản từ server.";
+                    else
+                        msg = "Không kết nối được server cập nhật (" + fetchErr + ")";
                     Log(msg);
                     NotifyCheckCompleted(new UpdateCheckResult
                     {
@@ -750,7 +823,24 @@ namespace HisHotkey
             try
             {
                 if (File.Exists(partPath)) File.Delete(partPath);
-                DownloadFileWithTimeout(manifest.downloadUrl, partPath, DownloadTimeoutMs, delegate { return _disposed; });
+                try
+                {
+                    DownloadFileWithTimeout(manifest.downloadUrl, partPath, DownloadTimeoutMs, delegate { return _disposed; });
+                }
+                catch (WebException wexDl)
+                {
+                    if (wexDl.Status == WebExceptionStatus.Timeout && !_disposed)
+                    {
+                        Thread.Sleep(500);
+                        if (_disposed) throw new OperationCanceledException("Updater disposed.");
+                        try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+                        DownloadFileWithTimeout(manifest.downloadUrl, partPath, DownloadTimeoutMs, delegate { return _disposed; });
+                    }
+                    else
+                    {
+                        throw;
+                    }
+                }
 
                 if (!VerifyStagedFile(partPath, manifest.sha256))
                 {
@@ -839,11 +929,20 @@ namespace HisHotkey
 
         private static string DownloadStringWithTimeout(string url, int timeoutMs)
         {
+            return DownloadStringWithTimeout(url, timeoutMs, false);
+        }
+
+        private static string DownloadStringWithTimeout(string url, int timeoutMs, bool bypassProxy)
+        {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             req.AllowAutoRedirect = true;
+            req.CachePolicy = new HttpRequestCachePolicy(HttpRequestCacheLevel.NoCacheNoStore);
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            if (bypassProxy)
+                req.Proxy = null;
             req.UserAgent = "HisHotkey/" + CurrentVersionString;
             req.Accept = "application/json, text/plain, */*";
 
@@ -862,6 +961,7 @@ namespace HisHotkey
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             req.AllowAutoRedirect = true;
+            req.CachePolicy = new HttpRequestCachePolicy(HttpRequestCacheLevel.NoCacheNoStore);
             req.UserAgent = "HisHotkey/" + CurrentVersionString;
 
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
