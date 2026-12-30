@@ -55,7 +55,7 @@ namespace HisHotkey
             AutoUpdateEnabled = true;
             UpdateManifestUrl = DefaultUpdateManifestUrl;
             AutoReturnToListEnabled = true;
-            AutoAbnormalStatusEnabled = true;
+            AutoAbnormalStatusEnabled = false;
         }
 
         public static string ConfigPath

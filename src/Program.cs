@@ -1276,6 +1276,8 @@ namespace HisHotkey
                     !HisAutomationEngine.ShouldAutoMarkSuspected("Chưa ghi nhận bất thường ổ bụng", "Bình thường") &&
                     !HisAutomationEngine.ShouldAutoMarkSuspected("Trong giới hạn bình thường", "Bình thường") &&
                     HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "Bình thường") &&
+                    HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "Chưa chọn") &&
+                    !HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "") &&
                     !HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "Bệnh lý") &&
                     !HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "Nghi ngờ") &&
                     HisAutomationEngine.ShouldAutoMarkSuspected("Hình ảnh không bình thường vùng hạ sườn phải", "Bình thường") &&
@@ -1304,10 +1306,86 @@ namespace HisHotkey
                     dForm.Close();
                 }
                 AppConfig wfCfg = new AppConfig();
-                bool wfDefOk = wfCfg.AutoReturnToListEnabled && wfCfg.AutoAbnormalStatusEnabled;
+                System.Web.Script.Serialization.JavaScriptSerializer wfSer = new System.Web.Script.Serialization.JavaScriptSerializer();
+                AppConfig legacyWfCfg = wfSer.Deserialize<AppConfig>("{}");
+                bool wfDefOk = wfCfg.AutoReturnToListEnabled && !wfCfg.AutoAbnormalStatusEnabled &&
+                               legacyWfCfg != null && legacyWfCfg.AutoReturnToListEnabled && !legacyWfCfg.AutoAbnormalStatusEnabled;
                 test7cOk = test7cOk && wfDefOk;
-                report.AppendLine((test7cOk ? "[PASS]" : "[FAIL]") + " 7c. Mock MaskedTextBox 1-shot jump (+7m) & AppConfig defaults");
+                report.AppendLine((test7cOk ? "[PASS]" : "[FAIL]") + " 7c. Mock MaskedTextBox 1-shot jump (+7m) & AppConfig defaults (AutoReturn=" + wfCfg.AutoReturnToListEnabled + " AutoSuspectDef=" + wfCfg.AutoAbnormalStatusEnabled + ")");
                 if (!test7cOk) allPassed = false;
+
+                // 7d. Mock WinForms Standard-FlatStyle RadioList (BM_GETCHECK=0 & container Text='Phân loại kết quả')
+                bool test7dOk = false;
+                using (Form rForm = new Form())
+                {
+                    rForm.Text = "MockRadioList";
+                    rForm.StartPosition = FormStartPosition.Manual;
+                    rForm.Location = new System.Drawing.Point(-2000, -2000);
+                    rForm.Size = new System.Drawing.Size(420, 180);
+
+                    Panel pnlRadio = new Panel();
+                    pnlRadio.Name = "RadioList2";
+                    pnlRadio.Text = "Phân loại kết quả";
+                    pnlRadio.Location = new System.Drawing.Point(10, 10);
+                    pnlRadio.Size = new System.Drawing.Size(360, 30);
+
+                    RadioButton rBt = new RadioButton { Name = "RadioButton1", Text = "Bình thường", FlatStyle = FlatStyle.Standard, Location = new System.Drawing.Point(4, 4), AutoSize = true };
+                    RadioButton rNn = new RadioButton { Name = "RadioButton2", Text = "Nghi ngờ", FlatStyle = FlatStyle.Standard, Location = new System.Drawing.Point(110, 4), AutoSize = true };
+                    RadioButton rBl = new RadioButton { Name = "RadioButton3", Text = "Bệnh lý", FlatStyle = FlatStyle.Standard, Location = new System.Drawing.Point(210, 4), AutoSize = true };
+                    pnlRadio.Controls.Add(rBt);
+                    pnlRadio.Controls.Add(rNn);
+                    pnlRadio.Controls.Add(rBl);
+
+                    RichTextBox rtbKl = new RichTextBox { Location = new System.Drawing.Point(10, 50), Size = new System.Drawing.Size(360, 70), Text = "Gan nhiễm mỡ độ II" };
+                    rForm.Controls.Add(pnlRadio);
+                    rForm.Controls.Add(rtbKl);
+                    rForm.Show();
+                    Application.DoEvents();
+
+                    // Case 1: None checked initially -> "Chưa chọn"
+                    string stUnchecked = HisAutomationEngine.ReadConclusionRadioStatus(pnlRadio.Handle, rBt.Handle, rNn.Handle, rBl.Handle);
+
+                    // Case 2: BindData sets rBt.Checked = true while pnlRadio.Text stays "Phân loại kết quả" and BM_GETCHECK == 0
+                    rBt.Checked = true;
+                    rtbKl.Focus();
+                    Application.DoEvents();
+                    bool bmZero = !Win32Interop.IsButtonChecked(rBt.Handle);
+                    string stNormal = HisAutomationEngine.ReadConclusionRadioStatus(pnlRadio.Handle, rBt.Handle, rNn.Handle, rBl.Handle);
+
+                    // Case 3: TrySelectSuspectedRadio (non-focus-stealing) from background MTA thread while message loop pumps
+                    bool selectRes = false;
+                    Thread bgTick = new Thread(delegate()
+                    {
+                        selectRes = HisAutomationEngine.TrySelectSuspectedRadio(pnlRadio.Handle, rBt.Handle, rNn.Handle, rBl.Handle, false);
+                    });
+                    bgTick.SetApartmentState(ApartmentState.MTA);
+                    bgTick.Start();
+                    int wait7d = 0;
+                    while (bgTick.IsAlive && wait7d < 2000)
+                    {
+                        Application.DoEvents();
+                        Thread.Sleep(15);
+                        wait7d += 15;
+                    }
+                    Application.DoEvents();
+                    string stAfter = HisAutomationEngine.ReadConclusionRadioStatus(pnlRadio.Handle, rBt.Handle, rNn.Handle, rBl.Handle);
+                    bool nnCheckedAfter = rNn.Checked;
+                    bool focusKept = rtbKl.Focused;
+
+                    // Case 4: Bệnh lý checked -> read accurately and never downgraded
+                    rBl.Checked = true;
+                    Application.DoEvents();
+                    string stPath = HisAutomationEngine.ReadConclusionRadioStatus(pnlRadio.Handle, rBt.Handle, rNn.Handle, rBl.Handle);
+
+                    test7dOk = bmZero &&
+                               stUnchecked == "Chưa chọn" &&
+                               stNormal == "Bình thường" &&
+                               selectRes && nnCheckedAfter && stAfter == "Nghi ngờ" && focusKept &&
+                               stPath == "Bệnh lý" && !HisAutomationEngine.ShouldAutoMarkSuspected(rtbKl.Text, stPath);
+                    report.AppendLine((test7dOk ? "[PASS]" : "[FAIL]") + " 7d. MSAA RadioList state & non-focus-stealing auto-tick (Bm0=" + bmZero + " Unchk='" + stUnchecked + "' Norm='" + stNormal + "' Sel=" + selectRes + " After='" + stAfter + "' FocusKept=" + focusKept + " Path='" + stPath + "')");
+                    rForm.Close();
+                }
+                if (!test7dOk) allPassed = false;
 
                 try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
             }

@@ -155,6 +155,7 @@ namespace HisQuickHistory
         public const uint PAGE_READWRITE = 0x04;
         public const uint OBJID_CLIENT = 0xFFFFFFFCu;
         public const int ROLE_SYSTEM_PAGETAB = 37;
+        public const int STATE_SYSTEM_CHECKED = 0x00000010;
         public const int STATE_SYSTEM_SELECTED = 0x00000002;
         public const uint MB_OK = 0x00000000;
         public const uint MB_ICONINFORMATION = 0x00000040;
@@ -1256,6 +1257,64 @@ namespace HisQuickHistory
                 SetCursorPos(oldPt.X, oldPt.Y);
                 Thread.Sleep(160);
                 return true;
+            }
+            return false;
+        }
+
+        public static bool TryGetControlAccCheckedState(IntPtr hwnd, out bool isChecked)
+        {
+            isChecked = false;
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd) || !IsWindowResponsive(hwnd, 60))
+                return false;
+
+            object obj = null;
+            try
+            {
+                Guid iid = IID_IAccessible;
+                if (AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, ref iid, out obj) == 0 && obj is IAccessible)
+                {
+                    IAccessible acc = (IAccessible)obj;
+                    object stObj = acc.get_accState(0);
+                    if (stObj != null)
+                    {
+                        int state = Convert.ToInt32(stObj);
+                        isChecked = (state & STATE_SYSTEM_CHECKED) != 0;
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                SafeReleaseCom(obj);
+            }
+            return false;
+        }
+
+        public static bool TryDoControlAccDefaultAction(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd) || !IsWindowResponsive(hwnd, 100))
+                return false;
+
+            object obj = null;
+            try
+            {
+                Guid iid = IID_IAccessible;
+                if (AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, ref iid, out obj) == 0 && obj is IAccessible)
+                {
+                    IAccessible acc = (IAccessible)obj;
+                    acc.accDoDefaultAction(0);
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                SafeReleaseCom(obj);
             }
             return false;
         }

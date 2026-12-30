@@ -57,6 +57,7 @@ namespace HisHotkey
             public IntPtr RbBinhThuong;
             public IntPtr RbNghiNgo;
             public IntPtr RbBenhLy;
+            public int LastPartialStatusRescanTick;
             public List<string> LastItems;
         }
 
@@ -65,14 +66,16 @@ namespace HisHotkey
             public string LastCaseKey;
             public string LastNormConclusion;
             public int StableTicks;
-            public string LastAutoAppliedKey;
+            public bool AutoAppliedForCase;
+            public int FailCountForKey;
 
             public StatusTrackState()
             {
                 LastCaseKey = "";
                 LastNormConclusion = "";
                 StableTicks = 0;
-                LastAutoAppliedKey = "";
+                AutoAppliedForCase = false;
+                FailCountForKey = 0;
             }
         }
 
@@ -268,21 +271,67 @@ namespace HisHotkey
                 HisControlInfo btnLuu = FindSaveButton(initialControls);
                 HisControlInfo lblCapNhat = FindControlByName(initialControls, "lbTTCapNhat");
 
-                // Auto-select 'Nghi ngờ' before Save/Approve when conclusion is not normal (zero extra scan)
+                // Auto-select 'Nghi ngờ' before Save/Approve when conclusion is not normal (0 MSAA on normal cases, respects manual override)
                 if (_config.AutoAbnormalStatusEnabled)
                 {
-                    IntPtr klC, klR, rGrp, rbBt, rbNn, rbBl;
-                    FindConclusionStatusControls(initialControls, out klC, out klR, out rGrp, out rbBt, out rbNn, out rbBl);
-                    if (rbNn != IntPtr.Zero)
+                    try
                     {
-                        string conclTxt = ReadConclusionText(klR, klC);
-                        string radioTxt = ReadConclusionRadioStatus(rGrp, rbBt, rbNn, rbBl);
-                        if (ShouldAutoMarkSuspected(conclTxt, radioTxt))
+                        IntPtr klC, klR, rGrp, rbBt, rbNn, rbBl;
+                        FindConclusionStatusControls(initialControls, out klC, out klR, out rGrp, out rbBt, out rbNn, out rbBl);
+                        if (rbNn != IntPtr.Zero)
                         {
-                            if (TrySelectSuspectedRadio(rGrp, rbBt, rbNn, rbBl))
-                                Log("Tự chọn trạng thái kết luận: Nghi ngờ.");
+                            string conclTxt = ReadConclusionText(klR, klC);
+                            if (!IsNormalConclusionText(conclTxt))
+                            {
+                                string caseMa = GetControlText(initialControls, "Entry");
+                                string casePhieu = GetControlText(initialControls, "cboSoPhieu");
+                                string hkCaseKey = caseMa + "|" + casePhieu;
+
+                                bool alreadyAppliedForCase = false;
+                                if (hkCaseKey != "|")
+                                {
+                                    lock (_comboLock)
+                                    {
+                                        StatusTrackState stHk;
+                                        if (_statusStates.TryGetValue(rootHwnd, out stHk) &&
+                                            stHk.LastCaseKey == hkCaseKey &&
+                                            stHk.AutoAppliedForCase)
+                                        {
+                                            alreadyAppliedForCase = true;
+                                        }
+                                    }
+                                }
+
+                                if (!alreadyAppliedForCase)
+                                {
+                                    string radioTxt = ReadConclusionRadioStatus(rGrp, rbBt, rbNn, rbBl);
+                                    if (ShouldAutoMarkSuspected(conclTxt, radioTxt))
+                                    {
+                                        if (TrySelectSuspectedRadio(rGrp, rbBt, rbNn, rbBl, true))
+                                        {
+                                            if (hkCaseKey != "|")
+                                            {
+                                                lock (_comboLock)
+                                                {
+                                                    StatusTrackState stHk;
+                                                    if (!_statusStates.TryGetValue(rootHwnd, out stHk))
+                                                    {
+                                                        stHk = new StatusTrackState();
+                                                        _statusStates[rootHwnd] = stHk;
+                                                    }
+                                                    stHk.LastCaseKey = hkCaseKey;
+                                                    stHk.AutoAppliedForCase = true;
+                                                    stHk.FailCountForKey = 0;
+                                                }
+                                            }
+                                            Log("Tự chọn trạng thái kết luận: Nghi ngờ.");
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
+                    catch { }
                 }
 
                 // 1-shot approval date alignment before Save/Approve (avoids multi-round +1 min error retries)
@@ -1406,9 +1455,16 @@ namespace HisHotkey
                                 (cached.DeviceCombo != IntPtr.Zero && Win32Interop.IsWindow(cached.DeviceCombo) && Win32Interop.IsWindowVisible(cached.DeviceCombo)) ||
                                 (cached.RbNghiNgo != IntPtr.Zero && Win32Interop.IsWindow(cached.RbNghiNgo) && Win32Interop.IsWindowVisible(cached.RbNghiNgo));
                             bool statusHandlesAlive =
+                                (cached.RbNghiNgo == IntPtr.Zero || Win32Interop.IsWindow(cached.RbNghiNgo)) &&
                                 (cached.KetLuanRich == IntPtr.Zero || Win32Interop.IsWindow(cached.KetLuanRich)) &&
-                                (cached.RbNghiNgo == IntPtr.Zero || Win32Interop.IsWindow(cached.RbNghiNgo));
-                            if (hasCaseIdCtrl && hasApproveCtrl && hasPrimaryFeatureCtrl && statusHandlesAlive)
+                                (cached.KetLuanContainer == IntPtr.Zero || Win32Interop.IsWindow(cached.KetLuanContainer));
+                            bool statusNeedsRescan = _config.AutoAbnormalStatusEnabled &&
+                                (cached.RbNghiNgo == IntPtr.Zero ||
+                                 (cached.KetLuanRich == IntPtr.Zero && cached.KetLuanContainer == IntPtr.Zero) ||
+                                 !Win32Interop.IsWindowVisible(cached.RbNghiNgo) ||
+                                 (cached.KetLuanRich != IntPtr.Zero && !Win32Interop.IsWindowVisible(cached.KetLuanRich))) &&
+                                unchecked(Environment.TickCount - cached.LastPartialStatusRescanTick) >= 3000;
+                            if (hasCaseIdCtrl && hasApproveCtrl && hasPrimaryFeatureCtrl && statusHandlesAlive && !statusNeedsRescan)
                                 cacheValid = true;
                         }
                     }
@@ -1425,6 +1481,7 @@ namespace HisHotkey
                             continue;
 
                         cached = new CachedWindowControls();
+                        cached.LastPartialStatusRescanTick = Environment.TickCount;
                         cached.DeviceCombo = (cboFound != null) ? cboFound.Hwnd : IntPtr.Zero;
                         HisControlInfo entFound = FindControlByName(controls, "Entry");
                         cached.PatientEntry = (entFound != null) ? entFound.Hwnd : IntPtr.Zero;
@@ -1475,101 +1532,111 @@ namespace HisHotkey
 
                     string caseKey = maYTe + "|" + soPhieu;
 
-                    // Feature 3: Passive auto-select 'Nghi ngờ' when conclusion is abnormal (zero extra scans, focus/menu-safe, never overrides doctor!)
+                    // Feature 3: Passive auto-select 'Nghi ngờ' when conclusion is abnormal (fault-isolated, 0 MSAA on normal cases, once-per-case override safety)
                     if (_config.AutoAbnormalStatusEnabled && !approved && caseKey != "|" &&
                         cached.RbNghiNgo != IntPtr.Zero && Win32Interop.IsWindowVisible(cached.RbNghiNgo) && Win32Interop.IsWindowEnabled(cached.RbNghiNgo))
                     {
-                        IntPtr focusedHwnd;
-                        bool inMenuOrCapture;
-                        Win32Interop.GetWindowGuiFocusAndMenuState(w, out focusedHwnd, out inMenuOrCapture);
-                        bool typingInKetLuan = (focusedHwnd != IntPtr.Zero) &&
-                            (focusedHwnd == cached.KetLuanRich ||
-                             focusedHwnd == cached.KetLuanContainer ||
-                             (cached.KetLuanContainer != IntPtr.Zero && Win32Interop.GetParent(focusedHwnd) == cached.KetLuanContainer));
+                        try
+                        {
+                            IntPtr focusedHwnd;
+                            bool inMenuOrCapture;
+                            Win32Interop.GetWindowGuiFocusAndMenuState(w, out focusedHwnd, out inMenuOrCapture);
+                            bool typingInKetLuan = (focusedHwnd != IntPtr.Zero) &&
+                                (focusedHwnd == cached.KetLuanRich ||
+                                 focusedHwnd == cached.KetLuanContainer ||
+                                 (cached.KetLuanContainer != IntPtr.Zero && Win32Interop.GetParent(focusedHwnd) == cached.KetLuanContainer));
 
-                        if (inMenuOrCapture)
-                        {
-                            // Never steal/dismiss an open dropdown or context menu
-                        }
-                        else if (typingInKetLuan)
-                        {
-                            // Reset debounce while doctor's caret is actively inside Conclusion box (never steal focus mid-typing)
-                            lock (_comboLock)
+                            if (!inMenuOrCapture)
                             {
-                                StatusTrackState stTyping;
-                                if (_statusStates.TryGetValue(w, out stTyping))
-                                    stTyping.StableTicks = 0;
-                            }
-                        }
-                        else
-                        {
-                            string conclTxt = ReadConclusionText(cached.KetLuanRich, cached.KetLuanContainer);
-                            string normConcl = HisQuickHistory.ModalityClassifier.NormalizeText(conclTxt);
-                            bool shouldAutoSuspect = false;
-                            string autoKey = caseKey + "|" + normConcl;
-                            lock (_comboLock)
-                            {
-                                StatusTrackState st;
-                                if (!_statusStates.TryGetValue(w, out st))
+                                string conclTxt = ReadConclusionText(cached.KetLuanRich, cached.KetLuanContainer);
+                                bool isAbnormalText = !IsNormalConclusionText(conclTxt);
+                                string normConcl = isAbnormalText ? HisQuickHistory.ModalityClassifier.NormalizeText(conclTxt) : "";
+                                bool shouldAutoSuspect = false;
+                                lock (_comboLock)
                                 {
-                                    st = new StatusTrackState();
-                                    _statusStates[w] = st;
-                                }
-                                if (st.LastCaseKey != caseKey)
-                                {
-                                    st.LastCaseKey = caseKey;
-                                    st.LastNormConclusion = "";
-                                    st.StableTicks = 0;
-                                    st.LastAutoAppliedKey = "";
-                                }
-                                if (normConcl.Length >= 3)
-                                {
-                                    if (string.Equals(st.LastNormConclusion, normConcl, StringComparison.Ordinal))
-                                        st.StableTicks++;
+                                    StatusTrackState st;
+                                    if (!_statusStates.TryGetValue(w, out st))
+                                    {
+                                        st = new StatusTrackState();
+                                        _statusStates[w] = st;
+                                    }
+                                    if (st.LastCaseKey != caseKey)
+                                    {
+                                        st.LastCaseKey = caseKey;
+                                        st.LastNormConclusion = "";
+                                        st.StableTicks = 0;
+                                        st.AutoAppliedForCase = false;
+                                        st.FailCountForKey = 0;
+                                    }
+                                    if (isAbnormalText && normConcl.Length >= 3)
+                                    {
+                                        if (string.Equals(st.LastNormConclusion, normConcl, StringComparison.Ordinal))
+                                            st.StableTicks++;
+                                        else
+                                        {
+                                            st.LastNormConclusion = normConcl;
+                                            st.StableTicks = 1;
+                                            st.FailCountForKey = 0;
+                                        }
+                                        if (st.StableTicks >= 2 && !st.AutoAppliedForCase && st.FailCountForKey < 2)
+                                        {
+                                            shouldAutoSuspect = true;
+                                        }
+                                    }
                                     else
                                     {
-                                        st.LastNormConclusion = normConcl;
-                                        st.StableTicks = 1;
-                                    }
-                                    if (st.StableTicks >= 2 && st.LastAutoAppliedKey != autoKey)
-                                    {
-                                        shouldAutoSuspect = true;
+                                        st.LastNormConclusion = "";
+                                        st.StableTicks = 0;
+                                        st.FailCountForKey = 0;
                                     }
                                 }
-                                else
-                                {
-                                    st.LastNormConclusion = "";
-                                    st.StableTicks = 0;
-                                }
-                            }
 
-                            if (shouldAutoSuspect)
-                            {
-                                string curRadio = ReadConclusionRadioStatus(cached.RadioGroup, cached.RbBinhThuong, cached.RbNghiNgo, cached.RbBenhLy);
-                                if (ShouldAutoMarkSuspected(conclTxt, curRadio))
+                                if (shouldAutoSuspect && !_runningPids.ContainsKey(pid))
                                 {
-                                    if (TrySelectSuspectedRadio(cached.RadioGroup, cached.RbBinhThuong, cached.RbNghiNgo, cached.RbBenhLy))
+                                    string curRadio = ReadConclusionRadioStatus(cached.RadioGroup, cached.RbBinhThuong, cached.RbNghiNgo, cached.RbBenhLy);
+                                    if (ShouldAutoMarkSuspected(conclTxt, curRadio))
                                     {
+                                        if (!_runningPids.ContainsKey(pid) &&
+                                            TrySelectSuspectedRadio(cached.RadioGroup, cached.RbBinhThuong, cached.RbNghiNgo, cached.RbBenhLy, !typingInKetLuan))
+                                        {
+                                            lock (_comboLock)
+                                            {
+                                                StatusTrackState curSt;
+                                                if (_statusStates.TryGetValue(w, out curSt) && curSt.LastCaseKey == caseKey)
+                                                {
+                                                    curSt.AutoAppliedForCase = true;
+                                                    curSt.FailCountForKey = 0;
+                                                }
+                                            }
+                                            Log("Tự chọn trạng thái kết luận: Nghi ngờ (ca " + maYTe + ").");
+                                        }
+                                        else if (!_runningPids.ContainsKey(pid))
+                                        {
+                                            lock (_comboLock)
+                                            {
+                                                StatusTrackState curSt;
+                                                if (_statusStates.TryGetValue(w, out curSt) && curSt.LastCaseKey == caseKey)
+                                                    curSt.FailCountForKey++;
+                                            }
+                                        }
+                                    }
+                                    else if (!string.IsNullOrEmpty(curRadio))
+                                    {
+                                        // Already 'Nghi ngờ' or 'Bệnh lý' -> mark handled for this case so we never re-query MSAA
                                         lock (_comboLock)
                                         {
                                             StatusTrackState curSt;
-                                            if (_statusStates.TryGetValue(w, out curSt))
-                                                curSt.LastAutoAppliedKey = autoKey;
+                                            if (_statusStates.TryGetValue(w, out curSt) && curSt.LastCaseKey == caseKey)
+                                            {
+                                                curSt.AutoAppliedForCase = true;
+                                                curSt.FailCountForKey = 0;
+                                            }
                                         }
-                                        Log("Tự chọn trạng thái kết luận: Nghi ngờ (ca " + maYTe + ").");
-                                    }
-                                }
-                                else
-                                {
-                                    lock (_comboLock)
-                                    {
-                                        StatusTrackState curSt;
-                                        if (_statusStates.TryGetValue(w, out curSt))
-                                            curSt.LastAutoAppliedKey = autoKey;
                                     }
                                 }
                             }
                         }
+                        catch { }
                     }
 
                     if (cached.DeviceCombo == IntPtr.Zero || !Win32Interop.IsWindowVisible(cached.DeviceCombo))
@@ -1635,7 +1702,7 @@ namespace HisHotkey
                     }
 
                     // Call SelectComboItem OUTSIDE _comboLock so UI thread stalls never block other threads
-                    if (shouldSelect)
+                    if (shouldSelect && !_runningPids.ContainsKey(pid))
                     {
                         bool ok = Win32Interop.SelectComboItem(cached.DeviceCombo, targetIdx);
                         if (ok)
@@ -2305,9 +2372,32 @@ namespace HisHotkey
         public static bool ShouldAutoMarkSuspected(string conclusionText, string currentRadioStatus)
         {
             string cur = HisQuickHistory.ModalityClassifier.NormalizeText(currentRadioStatus);
-            if (!string.Equals(cur, "binh thuong", StringComparison.Ordinal))
+            if (!string.Equals(cur, "binh thuong", StringComparison.Ordinal) &&
+                !string.Equals(cur, "chua chon", StringComparison.Ordinal))
                 return false;
             return !IsNormalConclusionText(conclusionText);
+        }
+
+        private static bool IsDescendantOf(IntPtr childHwnd, IntPtr ancestorHwnd, Dictionary<IntPtr, IntPtr> parentMap, int maxDepth)
+        {
+            if (childHwnd == IntPtr.Zero || ancestorHwnd == IntPtr.Zero) return false;
+            IntPtr cur = childHwnd;
+            for (int depth = 0; depth < maxDepth; depth++)
+            {
+                IntPtr parent;
+                if (!parentMap.TryGetValue(cur, out parent) || parent == IntPtr.Zero)
+                    return false;
+                if (parent == ancestorHwnd)
+                    return true;
+                cur = parent;
+            }
+            return false;
+        }
+
+        private static string CleanButtonCaption(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            return text.Replace("&", "").Trim();
         }
 
         private static void FindConclusionStatusControls(
@@ -2327,19 +2417,30 @@ namespace HisHotkey
             rbBenhLy = IntPtr.Zero;
             if (controls == null) return;
 
+            Dictionary<IntPtr, IntPtr> parentMap = new Dictionary<IntPtr, IntPtr>(controls.Count);
+            for (int i = 0; i < controls.Count; i++)
+                parentMap[controls[i].Hwnd] = controls[i].ParentHwnd;
+
             HisControlInfo klCtrl = FindControlByName(controls, "txtKetLuan");
             if (klCtrl != null)
             {
                 ketLuanContainer = klCtrl.Hwnd;
+                IntPtr editFallback = IntPtr.Zero;
                 for (int i = 0; i < controls.Count; i++)
                 {
                     HisControlInfo c = controls[i];
-                    if (c.ParentHwnd == ketLuanContainer && c.ClassName.IndexOf("RICHEDIT", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (!IsDescendantOf(c.Hwnd, ketLuanContainer, parentMap, 3))
+                        continue;
+                    if (c.ClassName.IndexOf("RICHEDIT", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         ketLuanRich = c.Hwnd;
                         break;
                     }
+                    if (editFallback == IntPtr.Zero && c.ClassName.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) >= 0)
+                        editFallback = c.Hwnd;
                 }
+                if (ketLuanRich == IntPtr.Zero)
+                    ketLuanRich = editFallback;
             }
 
             HisControlInfo nnBtn = null;
@@ -2348,7 +2449,7 @@ namespace HisHotkey
                 HisControlInfo c = controls[i];
                 if (c.Visible &&
                     c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                    string.Equals((c.Text ?? "").Trim(), "Nghi ngờ", StringComparison.OrdinalIgnoreCase))
+                    string.Equals(CleanButtonCaption(c.Text), "Nghi ngờ", StringComparison.OrdinalIgnoreCase))
                 {
                     nnBtn = c;
                     break;
@@ -2363,7 +2464,7 @@ namespace HisHotkey
                     HisControlInfo c = controls[i];
                     if (c.ParentHwnd != radioGroup || !c.Visible || c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) < 0)
                         continue;
-                    string t = (c.Text ?? "").Trim();
+                    string t = CleanButtonCaption(c.Text);
                     if (string.Equals(t, "Bình thường", StringComparison.OrdinalIgnoreCase))
                         rbBinhThuong = c.Hwnd;
                     else if (string.Equals(t, "Bệnh lý", StringComparison.OrdinalIgnoreCase))
@@ -2384,35 +2485,83 @@ namespace HisHotkey
             return "";
         }
 
-        private static string ReadConclusionRadioStatus(IntPtr radioGroup, IntPtr rbBinhThuong, IntPtr rbNghiNgo, IntPtr rbBenhLy)
+        public static string ReadConclusionRadioStatus(IntPtr radioGroup, IntPtr rbBinhThuong, IntPtr rbNghiNgo, IntPtr rbBenhLy)
         {
-            if (radioGroup != IntPtr.Zero && Win32Interop.IsWindow(radioGroup))
-            {
-                string gTxt = (Win32Interop.GetWindowTextFast(radioGroup) ?? "").Trim();
-                if (string.Equals(gTxt, "Bình thường", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(gTxt, "Nghi ngờ", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(gTxt, "Bệnh lý", StringComparison.OrdinalIgnoreCase))
-                {
-                    return gTxt;
-                }
-            }
+            // 1. Fast native Win32 BM_GETCHECK (works for FlatStyle=System / native radio buttons)
             if (rbBenhLy != IntPtr.Zero && Win32Interop.IsButtonChecked(rbBenhLy)) return "Bệnh lý";
             if (rbNghiNgo != IntPtr.Zero && Win32Interop.IsButtonChecked(rbNghiNgo)) return "Nghi ngờ";
             if (rbBinhThuong != IntPtr.Zero && Win32Interop.IsButtonChecked(rbBinhThuong)) return "Bình thường";
+
+            // 2. True WinForms managed RadioButton.Checked state via MSAA STATE_SYSTEM_CHECKED
+            // (WinformUI.RadioButton uses FlatStyle=Standard where BM_GETCHECK is always 0 and
+            //  RadioList2.Text stays "Phân loại kết quả" after programmatic BindData!)
+            bool chkBl;
+            bool readBl = HisQuickHistory.Win32Helper.TryGetControlAccCheckedState(rbBenhLy, out chkBl);
+            if (readBl && chkBl) return "Bệnh lý";
+
+            bool chkNn;
+            bool readNn = HisQuickHistory.Win32Helper.TryGetControlAccCheckedState(rbNghiNgo, out chkNn);
+            if (readNn && chkNn) return "Nghi ngờ";
+
+            bool chkBt;
+            bool readBt = HisQuickHistory.Win32Helper.TryGetControlAccCheckedState(rbBinhThuong, out chkBt);
+            if (readBt && chkBt) return "Bình thường";
+
+            string gTxt = (radioGroup != IntPtr.Zero && Win32Interop.IsWindow(radioGroup))
+                ? (Win32Interop.GetWindowTextFast(radioGroup) ?? "").Trim()
+                : "";
+
+            // If MSAA successfully read all present buttons and confirmed none is checked:
+            if (readBt && readNn && (rbBenhLy == IntPtr.Zero || readBl))
+            {
+                if (string.Equals(gTxt, "Bệnh lý", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(gTxt, "Nghi ngờ", StringComparison.OrdinalIgnoreCase))
+                {
+                    return gTxt;
+                }
+                return "Chưa chọn";
+            }
+
+            // 3. Fallback to RadioList2 container text when MSAA could not read
+            if (string.Equals(gTxt, "Bình thường", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(gTxt, "Nghi ngờ", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(gTxt, "Bệnh lý", StringComparison.OrdinalIgnoreCase))
+            {
+                return gTxt;
+            }
             return "";
         }
 
-        private static bool TrySelectSuspectedRadio(IntPtr radioGroup, IntPtr rbBinhThuong, IntPtr rbNghiNgo, IntPtr rbBenhLy)
+        public static bool TrySelectSuspectedRadio(IntPtr radioGroup, IntPtr rbBinhThuong, IntPtr rbNghiNgo, IntPtr rbBenhLy)
+        {
+            return TrySelectSuspectedRadio(radioGroup, rbBinhThuong, rbNghiNgo, rbBenhLy, true);
+        }
+
+        public static bool TrySelectSuspectedRadio(IntPtr radioGroup, IntPtr rbBinhThuong, IntPtr rbNghiNgo, IntPtr rbBenhLy, bool allowMouseFallback)
         {
             if (rbNghiNgo == IntPtr.Zero || !Win32Interop.IsWindow(rbNghiNgo) || !Win32Interop.IsWindowVisible(rbNghiNgo) || !Win32Interop.IsWindowEnabled(rbNghiNgo))
                 return false;
 
+            // Attempt 1: BM_CLICK (preserves caret focus inside txtKetLuan on WinformUI.RadioButton)
             Win32Interop.ClickControlAsync(rbNghiNgo);
             Thread.Sleep(45);
             string after = ReadConclusionRadioStatus(radioGroup, rbBinhThuong, rbNghiNgo, rbBenhLy);
             if (string.Equals(after, "Nghi ngờ", StringComparison.OrdinalIgnoreCase))
                 return true;
 
+            // Attempt 2: MSAA accDoDefaultAction (also preserves caret focus)
+            if (HisQuickHistory.Win32Helper.TryDoControlAccDefaultAction(rbNghiNgo))
+            {
+                Thread.Sleep(45);
+                after = ReadConclusionRadioStatus(radioGroup, rbBinhThuong, rbNghiNgo, rbBenhLy);
+                if (string.Equals(after, "Nghi ngờ", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            if (!allowMouseFallback)
+                return false;
+
+            // Attempt 3: WM_LBUTTONDOWN/UP (may shift focus to radio button)
             Win32Interop.ClickControlMouseAsync(rbNghiNgo);
             Thread.Sleep(45);
             after = ReadConclusionRadioStatus(radioGroup, rbBinhThuong, rbNghiNgo, rbBenhLy);
