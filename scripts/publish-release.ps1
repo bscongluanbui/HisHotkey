@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
     [string]$Notes = "",
+    [string]$NotesFile = "",
     [string]$Repo = "bscongluanbui/HisHotkey"
 )
 
@@ -19,6 +20,9 @@ $exePath = Join-Path $root "HisHotkey.exe"
 $updatesDir = Join-Path $root "updates"
 $manifestPath = Join-Path $updatesDir "version.json"
 
+if (-not [string]::IsNullOrWhiteSpace($NotesFile) -and (Test-Path -LiteralPath $NotesFile)) {
+    $Notes = [System.IO.File]::ReadAllText($NotesFile, [System.Text.Encoding]::UTF8)
+}
 if ([string]::IsNullOrWhiteSpace($Notes)) {
     $Notes = "Ban phat hanh HisHotkey $tag"
 }
