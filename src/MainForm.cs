@@ -124,6 +124,7 @@ namespace HisHotkey
             _engine = new HisAutomationEngine(_config);
             _engine.LogMessage += OnEngineLog;
             _engine.ErrorAlert += OnEngineError;
+            _engine.WarningAlert += OnEngineWarning;
             _engine.DevicesDiscovered += OnDevicesDiscovered;
             _engine.ConnectedWindowCountChanged += OnConnectedWindowCountChanged;
 
@@ -326,15 +327,15 @@ namespace HisHotkey
             _pnlTabBar.Resize += delegate { LayoutTabBar(); _pnlTabBar.Invalidate(); };
             Controls.Add(_pnlTabBar);
 
-            _btnTabHotkey = CreateTabButton("⚡ Phím tắt & Thiết bị", 0);
+            _btnTabHotkey = CreateTabButton("● Phím tắt && Thiết bị", 0);
             _btnTabHotkey.Click += delegate { SelectTab(0); };
             _pnlTabBar.Controls.Add(_btnTabHotkey);
 
-            _btnTabHistory = CreateTabButton("📋 Bệnh sử nhanh", 1);
+            _btnTabHistory = CreateTabButton("≡ Bệnh sử nhanh", 1);
             _btnTabHistory.Click += delegate { SelectTab(1); };
             _pnlTabBar.Controls.Add(_btnTabHistory);
 
-            _btnTabStats = CreateTabButton("📊 Thống kê ca duyệt", 2);
+            _btnTabStats = CreateTabButton("▪ Thống kê ca duyệt", 2);
             _btnTabStats.Click += delegate { SelectTab(2); };
             _pnlTabBar.Controls.Add(_btnTabStats);
 
@@ -364,6 +365,7 @@ namespace HisHotkey
             int verRight = lblVersion.Left + Math.Max(S(44), lblVersion.PreferredWidth) + S(8);
             _lblUpdateStatus = new Label();
             _lblUpdateStatus.Text = "• Tự tải ngầm & áp dụng khi mở lại";
+            _lblUpdateStatus.UseMnemonic = false;
             _lblUpdateStatus.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _lblUpdateStatus.ForeColor = Color.FromArgb(100, 116, 139);
             _lblUpdateStatus.AutoSize = false;
@@ -446,6 +448,7 @@ namespace HisHotkey
 
             Label lblC1Title = new Label();
             lblC1Title.Text = "1. Phím tắt Duyệt & Ký số tự động";
+            lblC1Title.UseMnemonic = false;
             lblC1Title.Font = new Font("Segoe UI", 10.5F, FontStyle.Bold);
             lblC1Title.ForeColor = Color.FromArgb(15, 23, 42);
             lblC1Title.AutoSize = true;
@@ -483,7 +486,7 @@ namespace HisHotkey
             _card1.Controls.Add(lblMode);
 
             _btnModeFast = new Button();
-            _btnModeFast.Text = "⚡ Fast (Ẩn pop-up, ký & in luôn)";
+            _btnModeFast.Text = "» Fast (Ẩn pop-up, ký && in luôn)";
             _btnModeFast.Location = new Point(S(130), S(62));
             _btnModeFast.Size = new Size(S(210), S(30));
             _btnModeFast.FlatStyle = FlatStyle.Flat;
@@ -1077,7 +1080,7 @@ namespace HisHotkey
             };
             menu.Items.Add(_miMaster);
 
-            _miHotkey = new ToolStripMenuItem("Chức năng 1: Phím tắt Duyệt & Ký số");
+            _miHotkey = new ToolStripMenuItem("Chức năng 1: Phím tắt Duyệt && Ký số");
             _miHotkey.Click += delegate
             {
                 _config.HotkeyEnabled = !_config.HotkeyEnabled;
@@ -1088,7 +1091,7 @@ namespace HisHotkey
             };
             menu.Items.Add(_miHotkey);
 
-            _miFastMode = new ToolStripMenuItem("Chế độ Fast (Ẩn pop-up khi ký & in)");
+            _miFastMode = new ToolStripMenuItem("Chế độ Fast (Ẩn pop-up khi ký && in)");
             _miFastMode.Click += delegate
             {
                 _config.FastMode = !_config.FastMode;
@@ -1427,9 +1430,11 @@ namespace HisHotkey
             }
             if (_updater != null) _updater.Stop();
             if (_quickHistory != null) _quickHistory.Dispose();
+            if (_statsPanel != null) _statsPanel.Shutdown();
             WindowCloakManager.UninstallHook();
             Win32Interop.CleanupRemoteBuffers();
             HisQuickHistory.Win32Helper.CleanupRemoteBuffers();
+            HisStats.Win32Helper.CleanupRemoteBuffers();
             _hook.Dispose();
             if (_trayIcon != null) _trayIcon.Visible = false;
             Application.Exit();
@@ -1543,6 +1548,19 @@ namespace HisHotkey
 
         private void OnEngineError(string title, string detail)
         {
+            ShowEngineAlert(title, detail, ModernAlertKind.Error);
+        }
+
+        private void OnEngineWarning(string title, string detail)
+        {
+            ShowEngineAlert(title, detail, ModernAlertKind.Warning);
+        }
+
+        private void ShowEngineAlert(string title, string detail, ModernAlertKind kind)
+        {
+            ToolTipIcon icon = (kind == ModernAlertKind.Warning)
+                ? ToolTipIcon.Warning
+                : (kind == ModernAlertKind.Info ? ToolTipIcon.Info : ToolTipIcon.Error);
             if (!IsDisposed && IsHandleCreated)
             {
                 try
@@ -1551,7 +1569,7 @@ namespace HisHotkey
                     {
                         if (_trayIcon != null && _trayIcon.Visible && !IsDisposed)
                         {
-                            try { _trayIcon.ShowBalloonTip(5000, title, detail, ToolTipIcon.Error); } catch { }
+                            try { _trayIcon.ShowBalloonTip(5000, title, detail, icon); } catch { }
                         }
                     }));
                 }
@@ -1560,10 +1578,9 @@ namespace HisHotkey
 
             if (Interlocked.CompareExchange(ref _errorAlertOpen, 1, 0) == 0)
             {
-                ThreadPool.QueueUserWorkItem(delegate
+                ModernAlertDialog.ShowPriorityAsync(title, detail, kind, delegate
                 {
-                    try { Win32Interop.ShowTopMostError(title, detail); }
-                    finally { Interlocked.Exchange(ref _errorAlertOpen, 0); }
+                    Interlocked.Exchange(ref _errorAlertOpen, 0);
                 });
             }
         }

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Windows.Automation;
@@ -15,6 +17,7 @@ namespace HisStats
         public IntPtr DynamicLayoutPanelHwnd;
         public IntPtr BtnExportHwnd;
         public bool BtnExportEnabled;
+        public bool IsHidden;
         public IntPtr BtnExportRawHwnd;
         public IntPtr DateFromHwnd;
         public IntPtr DateToHwnd;
@@ -81,6 +84,7 @@ namespace HisStats
         private const string ReportCode = "RIS00B0300302";
         private const string ReportTabKeyword = "THỰC THI BÁO CÁO";
         private const string Ris03TabKeyword = "DANH SÁCH NGƯỜI BỆNH CHẨN ĐOÁN HÌNH ẢNH";
+        private static readonly ConcurrentDictionary<int, bool> _hiddenExportUnsupportedPids = new ConcurrentDictionary<int, bool>();
 
         public static LiveHisStatus InspectLiveHisReadOnly()
         {
@@ -290,55 +294,164 @@ namespace HisStats
 
         public static Rpt02Controls FindRpt02Controls(List<ControlInfo> controls)
         {
+            return FindRpt02Controls(controls, false);
+        }
+
+        private static bool IsDescendantOf(IntPtr child, IntPtr ancestor, Dictionary<IntPtr, IntPtr> parentMap, int maxDepth)
+        {
+            if (child == IntPtr.Zero || ancestor == IntPtr.Zero || parentMap == null)
+                return false;
+            IntPtr cur = child;
+            for (int depth = 0; depth < maxDepth; depth++)
+            {
+                IntPtr parent;
+                if (!parentMap.TryGetValue(cur, out parent) || parent == IntPtr.Zero)
+                    return false;
+                if (parent == ancestor)
+                    return true;
+                cur = parent;
+            }
+            return false;
+        }
+
+        private static ControlInfo FindControlByNameInSubtree(
+            List<ControlInfo> controls,
+            string name,
+            IntPtr scopeRoot,
+            Dictionary<IntPtr, IntPtr> parentMap)
+        {
+            if (scopeRoot == IntPtr.Zero)
+                return FindControlByName(controls, name);
+
+            ControlInfo hiddenFallback = null;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                ControlInfo c = controls[i];
+                if (!string.Equals(c.ControlName, name, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!IsDescendantOf(c.Hwnd, scopeRoot, parentMap, 12))
+                    continue;
+                if (c.Visible) return c;
+                if (hiddenFallback == null) hiddenFallback = c;
+            }
+            return hiddenFallback;
+        }
+
+        private static IntPtr FindTabPageForChild(IntPtr childHwnd, IntPtr tabNavHwnd, Dictionary<IntPtr, IntPtr> parentMap)
+        {
+            if (childHwnd == IntPtr.Zero || tabNavHwnd == IntPtr.Zero || parentMap == null)
+                return IntPtr.Zero;
+            IntPtr cur = childHwnd;
+            for (int depth = 0; depth < 12; depth++)
+            {
+                IntPtr parent;
+                if (!parentMap.TryGetValue(cur, out parent) || parent == IntPtr.Zero)
+                    return IntPtr.Zero;
+                if (parent == tabNavHwnd)
+                    return cur;
+                cur = parent;
+            }
+            return IntPtr.Zero;
+        }
+
+        public static Rpt02Controls FindRpt02Controls(List<ControlInfo> controls, bool allowHidden)
+        {
             Rpt02Controls rpt = new Rpt02Controls();
+            Dictionary<IntPtr, IntPtr> parentMap = new Dictionary<IntPtr, IntPtr>(controls.Count);
+            for (int i = 0; i < controls.Count; i++)
+            {
+                if (controls[i].Hwnd != IntPtr.Zero)
+                    parentMap[controls[i].Hwnd] = controls[i].ParentHwnd;
+            }
+
             ControlInfo tabNav = FindControlByName(controls, "tabNav");
             if (tabNav != null) rpt.TabNavHwnd = tabNav.Hwnd;
 
             ControlInfo lbUser = FindControlByName(controls, "lbUser");
             if (lbUser != null) rpt.UserLabelHwnd = lbUser.Hwnd;
 
-            ControlInfo txtTim = FindControlByName(controls, "txtTim");
-            if (txtTim != null) rpt.TxtTimHwnd = txtTim.Hwnd;
-
-            ControlInfo tree = FindControlByName(controls, "TreeListView");
-            if (tree != null) rpt.TreeListViewHwnd = tree.Hwnd;
-
-            ControlInfo btnExport = FindControlByName(controls, "btnExport");
-            if (btnExport != null)
+            // Identify RPT02 tab page when tabNav is present so hidden RPT02 lookup never mixes with RIS03
+            IntPtr rptTabPage = IntPtr.Zero;
+            if (tabNav != null)
             {
-                rpt.BtnExportHwnd = btnExport.Hwnd;
-                rpt.BtnExportEnabled = btnExport.Enabled;
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    ControlInfo c = controls[i];
+                    if (c.ParentHwnd == tabNav.Hwnd &&
+                        (c.Text ?? "").IndexOf(ReportTabKeyword, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        rptTabPage = c.Hwnd;
+                        break;
+                    }
+                }
             }
 
-            ControlInfo btnExportRaw = FindControlByName(controls, "btnExportRaw");
-            if (btnExportRaw != null) rpt.BtnExportRawHwnd = btnExportRaw.Hwnd;
-
-            // Find main outer DynamicLayoutPanel (largest container named DynamicLayoutPanel)
+            // Find main outer DynamicLayoutPanel (prefer inside rptTabPage if known)
             ControlInfo mainDynPanel = null;
             for (int i = 0; i < controls.Count; i++)
             {
                 ControlInfo c = controls[i];
-                if (!c.Visible) continue;
+                if (!allowHidden && !c.Visible) continue;
                 if (string.Equals(c.ControlName, "DynamicLayoutPanel", StringComparison.OrdinalIgnoreCase) &&
                     c.ClassName.IndexOf("Window.", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
+                    if (rptTabPage != IntPtr.Zero && !IsDescendantOf(c.Hwnd, rptTabPage, parentMap, 12))
+                        continue;
                     if (mainDynPanel == null || (c.Rect.Width * c.Rect.Height > mainDynPanel.Rect.Width * mainDynPanel.Rect.Height))
                         mainDynPanel = c;
                 }
             }
+            if (mainDynPanel == null && rptTabPage != IntPtr.Zero)
+            {
+                for (int i = 0; i < controls.Count; i++)
+                {
+                    ControlInfo c = controls[i];
+                    if (!allowHidden && !c.Visible) continue;
+                    if (string.Equals(c.ControlName, "DynamicLayoutPanel", StringComparison.OrdinalIgnoreCase) &&
+                        c.ClassName.IndexOf("Window.", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (mainDynPanel == null || (c.Rect.Width * c.Rect.Height > mainDynPanel.Rect.Width * mainDynPanel.Rect.Height))
+                            mainDynPanel = c;
+                    }
+                }
+            }
+            if (rptTabPage == IntPtr.Zero && tabNav != null && mainDynPanel != null)
+            {
+                rptTabPage = FindTabPageForChild(mainDynPanel.Hwnd, tabNav.Hwnd, parentMap);
+            }
             if (mainDynPanel != null)
                 rpt.DynamicLayoutPanelHwnd = mainDynPanel.Hwnd;
 
+            ControlInfo txtTim = FindControlByNameInSubtree(controls, "txtTim", rptTabPage, parentMap) ?? FindControlByName(controls, "txtTim");
+            if (txtTim != null) rpt.TxtTimHwnd = txtTim.Hwnd;
+
+            ControlInfo tree = FindControlByNameInSubtree(controls, "TreeListView", rptTabPage, parentMap) ?? FindControlByName(controls, "TreeListView");
+            if (tree != null) rpt.TreeListViewHwnd = tree.Hwnd;
+
+            ControlInfo btnExport = FindControlByNameInSubtree(controls, "btnExport", rptTabPage, parentMap) ?? FindControlByName(controls, "btnExport");
+            if (btnExport != null)
+            {
+                rpt.BtnExportHwnd = btnExport.Hwnd;
+                rpt.BtnExportEnabled = btnExport.Enabled;
+                rpt.IsHidden = !btnExport.Visible;
+            }
+
+            ControlInfo btnExportRaw = FindControlByNameInSubtree(controls, "btnExportRaw", rptTabPage, parentMap) ?? FindControlByName(controls, "btnExportRaw");
+            if (btnExportRaw != null) rpt.BtnExportRawHwnd = btnExportRaw.Hwnd;
+
             // Parameter rows live inside DynamicLayoutPanel
+            IntPtr dynScope = (mainDynPanel != null) ? mainDynPanel.Hwnd : IntPtr.Zero;
             for (int i = 0; i < controls.Count; i++)
             {
                 ControlInfo lbl = controls[i];
-                if (!lbl.Visible) continue;
+                if (!allowHidden && !lbl.Visible) continue;
                 if (lbl.ClassName.IndexOf("STATIC", StringComparison.OrdinalIgnoreCase) < 0) continue;
 
-                // Restrict to labels inside grbParameter / mainDynPanel bounds if known
+                // Restrict strictly to descendants of mainDynPanel (and within its bounds) so overlapping RIS03 labels never hijack hidden RPT02 params
                 if (mainDynPanel != null)
                 {
+                    if (!IsDescendantOf(lbl.Hwnd, dynScope, parentMap, 8))
+                        continue;
                     if (lbl.Rect.Left < mainDynPanel.Rect.Left - 5 || lbl.Rect.Right > mainDynPanel.Rect.Right + 5 ||
                         lbl.Rect.Top < mainDynPanel.Rect.Top - 5 || lbl.Rect.Bottom > mainDynPanel.Rect.Bottom + 5)
                         continue;
@@ -347,17 +460,17 @@ namespace HisStats
                 string norm = UltrasoundClassifier.NormalizeText(lbl.Text);
                 if (norm == "tu ngay")
                 {
-                    ControlInfo edit = FindPairedEdit(controls, lbl);
+                    ControlInfo edit = FindPairedEdit(controls, lbl, allowHidden, dynScope, parentMap);
                     if (edit != null) rpt.DateFromHwnd = edit.Hwnd;
                 }
                 else if (norm == "den ngay")
                 {
-                    ControlInfo edit = FindPairedEdit(controls, lbl);
+                    ControlInfo edit = FindPairedEdit(controls, lbl, allowHidden, dynScope, parentMap);
                     if (edit != null) rpt.DateToHwnd = edit.Hwnd;
                 }
                 else if (norm == "nhomdichvu" || norm == "nhom dich vu")
                 {
-                    ControlInfo cbo = FindPairedCombo(controls, lbl);
+                    ControlInfo cbo = FindPairedCombo(controls, lbl, allowHidden, dynScope, parentMap);
                     if (cbo != null)
                     {
                         rpt.NhomDichVuComboHwnd = cbo.Hwnd;
@@ -366,7 +479,7 @@ namespace HisStats
                 }
                 else if (norm == "nguoi duyet" || norm == "nguoiduyet")
                 {
-                    ControlInfo cbo = FindPairedCombo(controls, lbl);
+                    ControlInfo cbo = FindPairedCombo(controls, lbl, allowHidden, dynScope, parentMap);
                     if (cbo != null)
                     {
                         rpt.NguoiDuyetComboHwnd = cbo.Hwnd;
@@ -375,7 +488,7 @@ namespace HisStats
                 }
                 else if (norm == "da duyet" || norm == "trang thai duyet" || norm == "trangthaiduyet")
                 {
-                    ControlInfo cbo = FindPairedCombo(controls, lbl);
+                    ControlInfo cbo = FindPairedCombo(controls, lbl, allowHidden, dynScope, parentMap);
                     if (cbo != null)
                     {
                         rpt.TrangThaiDuyetComboHwnd = cbo.Hwnd;
@@ -387,14 +500,62 @@ namespace HisStats
             return rpt;
         }
 
-        private static ControlInfo FindPairedEdit(List<ControlInfo> controls, ControlInfo lbl)
+        public static bool CanUseHiddenFastReExport(
+            Rpt02Controls rpt,
+            string txtTimText,
+            string dateFromText,
+            string dateToText,
+            string nhomText,
+            string nguoiDuyetText,
+            string trangThaiText,
+            DateTime fromDate,
+            DateTime toDate,
+            bool includeUnapproved)
+        {
+            if (rpt == null || !rpt.HasCoreParams || rpt.BtnExportHwnd == IntPtr.Zero || !rpt.BtnExportEnabled)
+                return false;
+            if ((txtTimText ?? "").IndexOf(ReportCode, StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+            if (!Win32Helper.MatchesDateDay(dateFromText, fromDate) ||
+                !Win32Helper.MatchesDateDay(dateToText, toDate))
+                return false;
+            if (!string.IsNullOrWhiteSpace(nhomText) || !string.IsNullOrWhiteSpace(nguoiDuyetText))
+                return false;
+            if (rpt.TrangThaiDuyetComboHwnd != IntPtr.Zero)
+            {
+                if (includeUnapproved)
+                {
+                    if (!string.IsNullOrWhiteSpace(trangThaiText))
+                        return false;
+                }
+                else
+                {
+                    string stNorm = UltrasoundClassifier.NormalizeText(trangThaiText);
+                    if (stNorm.IndexOf("da duyet", StringComparison.Ordinal) < 0)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private static string ReadComboEffectiveText(IntPtr comboHwnd, IntPtr editHwnd)
+        {
+            string cText = (comboHwnd != IntPtr.Zero) ? (Win32Helper.GetWindowTextFast(comboHwnd) ?? "").Trim() : "";
+            if (!string.IsNullOrEmpty(cText)) return cText;
+            if (editHwnd != IntPtr.Zero)
+                return (Win32Helper.GetWindowTextFast(editHwnd) ?? "").Trim();
+            return "";
+        }
+
+        private static ControlInfo FindPairedEdit(List<ControlInfo> controls, ControlInfo lbl, bool allowHidden, IntPtr scopeRoot, Dictionary<IntPtr, IntPtr> parentMap)
         {
             // First: exact same ParentHwnd or child container inside same ParentHwnd
             for (int i = 0; i < controls.Count; i++)
             {
                 ControlInfo c = controls[i];
-                if (!c.Visible) continue;
+                if (!allowHidden && !c.Visible) continue;
                 if (c.ClassName.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (scopeRoot != IntPtr.Zero && !IsDescendantOf(c.Hwnd, scopeRoot, parentMap, 8)) continue;
                 if (c.Rect.Left <= lbl.Rect.Left) continue;
                 if (Math.Abs(c.Rect.Top - lbl.Rect.Top) <= 12)
                 {
@@ -409,8 +570,9 @@ namespace HisStats
             for (int i = 0; i < controls.Count; i++)
             {
                 ControlInfo c = controls[i];
-                if (!c.Visible) continue;
+                if (!allowHidden && !c.Visible) continue;
                 if (c.ClassName.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (scopeRoot != IntPtr.Zero && !IsDescendantOf(c.Hwnd, scopeRoot, parentMap, 8)) continue;
                 if (c.Rect.Left > lbl.Rect.Left && Math.Abs(c.Rect.Top - lbl.Rect.Top) <= 12)
                 {
                     int dx = c.Rect.Left - lbl.Rect.Right;
@@ -424,13 +586,14 @@ namespace HisStats
             return best;
         }
 
-        private static ControlInfo FindPairedCombo(List<ControlInfo> controls, ControlInfo lbl)
+        private static ControlInfo FindPairedCombo(List<ControlInfo> controls, ControlInfo lbl, bool allowHidden, IntPtr scopeRoot, Dictionary<IntPtr, IntPtr> parentMap)
         {
             for (int i = 0; i < controls.Count; i++)
             {
                 ControlInfo c = controls[i];
-                if (!c.Visible) continue;
+                if (!allowHidden && !c.Visible) continue;
                 if (c.ClassName.IndexOf("COMBOBOX", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (scopeRoot != IntPtr.Zero && !IsDescendantOf(c.Hwnd, scopeRoot, parentMap, 8)) continue;
                 if (c.ParentHwnd == lbl.ParentHwnd && c.Rect.Left > lbl.Rect.Left)
                     return c;
             }
@@ -439,8 +602,9 @@ namespace HisStats
             for (int i = 0; i < controls.Count; i++)
             {
                 ControlInfo c = controls[i];
-                if (!c.Visible) continue;
+                if (!allowHidden && !c.Visible) continue;
                 if (c.ClassName.IndexOf("COMBOBOX", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (scopeRoot != IntPtr.Zero && !IsDescendantOf(c.Hwnd, scopeRoot, parentMap, 8)) continue;
                 if (c.Rect.Left > lbl.Rect.Left && Math.Abs(c.Rect.Top - lbl.Rect.Top) <= 12)
                 {
                     int dx = c.Rect.Left - lbl.Rect.Right;
@@ -499,6 +663,31 @@ namespace HisStats
             Action<string> reportProgress,
             CancellationToken ct)
         {
+            return FetchReportFromHis(
+                preferredHisHwnd,
+                fromDate,
+                toDate,
+                includeUnapproved,
+                autoReturnTab,
+                true,
+                null,
+                exportFolder,
+                reportProgress,
+                ct);
+        }
+
+        public static ParsedReportResult FetchReportFromHis(
+            IntPtr preferredHisHwnd,
+            DateTime fromDate,
+            DateTime toDate,
+            bool includeUnapproved,
+            bool autoReturnTab,
+            bool enableHiddenFastExport,
+            Func<int, bool> isHotkeyBusyForPid,
+            string exportFolder,
+            Action<string> reportProgress,
+            CancellationToken ct)
+        {
             Action<string> progress = delegate(string msg)
             {
                 if (reportProgress != null) reportProgress(msg);
@@ -519,11 +708,107 @@ namespace HisStats
 
             ct.ThrowIfCancellationRequested();
 
-            string outPath = "";
+            // Busy Hotkey Guardrail: never collide with active Save / Approve / Sign workflow
+            if (isHotkeyBusyForPid != null && isHotkeyBusyForPid(pid))
+            {
+                progress("Đang chờ phím tắt HIS hoàn tất...");
+                int waitedBusy = 0;
+                while (waitedBusy < 3000 && isHotkeyBusyForPid(pid))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    Thread.Sleep(100);
+                    waitedBusy += 100;
+                }
+                if (isHotkeyBusyForPid(pid))
+                {
+                    throw new InvalidOperationException(
+                        "Phím tắt Lưu/Duyệt/Ký số đang chạy trên eHospital. Vui lòng thử lại sau vài giây.");
+                }
+            }
+
+            if (!Directory.Exists(exportFolder))
+                Directory.CreateDirectory(exportFolder);
+
+            string outPath = Path.Combine(
+                exportFolder,
+                ReportCode + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".xlsx");
+            if (File.Exists(outPath))
+            {
+                try { File.Delete(outPath); } catch { }
+            }
+
             bool parsedOk = false;
+            bool switchedTab = false;
             try
             {
-                // Step 1: Ensure "THỰC THI BÁO CÁO" tab is active
+                // Prune dead PIDs so Windows PID reuse never keeps Tier 1 permanently disabled
+                List<int> deadUnsupported = new List<int>();
+                foreach (int cachedPid in _hiddenExportUnsupportedPids.Keys)
+                {
+                    if (!Win32Helper.IsProcessAliveFast(cachedPid))
+                        deadUnsupported.Add(cachedPid);
+                }
+                for (int i = 0; i < deadUnsupported.Count; i++)
+                {
+                    bool removedPid;
+                    _hiddenExportUnsupportedPids.TryRemove(deadUnsupported[i], out removedPid);
+                }
+
+                // Tier 1: Hidden fast re-export (zero tab switching, zero SetFocus/AttachThreadInput!)
+                if (enableHiddenFastExport && !status.HasRpt02 && !_hiddenExportUnsupportedPids.ContainsKey(pid))
+                {
+                    List<ControlInfo> allControls = Win32Helper.ScanWindowControls(rootHwnd, pid, 0, false);
+                    Rpt02Controls hiddenRpt = FindRpt02Controls(allControls, true);
+                    if (hiddenRpt.HasCoreParams && hiddenRpt.BtnExportHwnd != IntPtr.Zero && hiddenRpt.BtnExportEnabled)
+                    {
+                        string hTxtTim = (Win32Helper.GetWindowTextFast(hiddenRpt.TxtTimHwnd) ?? "").Trim();
+                        string hFrom = (Win32Helper.GetWindowTextFast(hiddenRpt.DateFromHwnd) ?? "").Trim();
+                        string hTo = (Win32Helper.GetWindowTextFast(hiddenRpt.DateToHwnd) ?? "").Trim();
+                        string hNhom = ReadComboEffectiveText(hiddenRpt.NhomDichVuComboHwnd, hiddenRpt.NhomDichVuEditHwnd);
+                        string hNguoi = ReadComboEffectiveText(hiddenRpt.NguoiDuyetComboHwnd, hiddenRpt.NguoiDuyetEditHwnd);
+                        string hTrangThai = ReadComboEffectiveText(hiddenRpt.TrangThaiDuyetComboHwnd, hiddenRpt.TrangThaiDuyetEditHwnd);
+
+                        if (CanUseHiddenFastReExport(hiddenRpt, hTxtTim, hFrom, hTo, hNhom, hNguoi, hTrangThai, fromDate, toDate, includeUnapproved))
+                        {
+                            HashSet<IntPtr> beforeHiddenWins = new HashSet<IntPtr>(Win32Helper.GetTopLevelWindowsForPid(pid));
+                            beforeHiddenWins.Add(rootHwnd);
+
+                            progress("Đang xuất nhanh trên tab ẩn (không chuyển màn hình)...");
+                            Win32Helper.ClickControlAsync(hiddenRpt.BtnExportHwnd);
+
+                            bool sawHiddenResp;
+                            bool exportedHidden = WaitForExportAfterClick(
+                                rootHwnd,
+                                pid,
+                                beforeHiddenWins,
+                                outPath,
+                                true,
+                                2500,
+                                60000,
+                                progress,
+                                ct,
+                                out sawHiddenResp);
+
+                            if (exportedHidden)
+                            {
+                                progress("Đang đọc và phân loại dữ liệu...");
+                                ParsedReportResult fastParsed = RisExcelParser.ParseFile(outPath);
+                                parsedOk = true;
+                                fastParsed.LoggedInDoctor = loggedInDoctor;
+                                fastParsed.UsedHiddenFastExport = true;
+                                return fastParsed;
+                            }
+
+                            if (!sawHiddenResp)
+                            {
+                                _hiddenExportUnsupportedPids[pid] = true;
+                                progress("Tab ẩn không phản hồi — tự chuyển sang xuất chuẩn...");
+                            }
+                        }
+                    }
+                }
+
+                // Tier 2: Optimized visible export
                 Rpt02Controls rpt = status.Rpt02;
                 if (!status.HasRpt02)
                 {
@@ -547,14 +832,15 @@ namespace HisStats
                             "Vui lòng mở sẵn 'Báo cáo → Thực thi báo cáo' trên eHospital (1 lần) rồi bấm 'Lấy dữ liệu từ HIS' lại.");
                     }
 
+                    switchedTab = true;
                     int waitedTab = 0;
                     while (waitedTab < 4500)
                     {
                         ct.ThrowIfCancellationRequested();
-                        Thread.Sleep(120);
-                        waitedTab += 120;
+                        Thread.Sleep(100);
+                        waitedTab += 100;
                         List<ControlInfo> cs = Win32Helper.ScanWindowControls(rootHwnd, pid, 0, true);
-                        rpt = FindRpt02Controls(cs);
+                        rpt = FindRpt02Controls(cs, false);
                         if (rpt.TxtTimHwnd != IntPtr.Zero && rpt.BtnExportHwnd != IntPtr.Zero)
                             break;
                     }
@@ -571,33 +857,54 @@ namespace HisStats
                 if (!alreadySelected)
                 {
                     progress("Đang tìm báo cáo " + ReportCode + "...");
-                    bool f1;
-                    Win32Helper.TrySetFocusCrossThread(rootHwnd, rpt.TxtTimHwnd, out f1);
-                    Win32Helper.SetEditTextReliable(rpt.TxtTimHwnd, ReportCode);
-                    Thread.Sleep(450);
 
-                    // Press Enter on search box
-                    IntPtr res;
-                    Win32Helper.SendMessageTimeout(rpt.TxtTimHwnd, Win32Helper.WM_KEYDOWN, (IntPtr)Win32Helper.VK_RETURN, IntPtr.Zero, Win32Helper.SMTO_ABORTIFHUNG, 150, out res);
-                    Win32Helper.SendMessageTimeout(rpt.TxtTimHwnd, Win32Helper.WM_KEYUP, (IntPtr)Win32Helper.VK_RETURN, IntPtr.Zero, Win32Helper.SMTO_ABORTIFHUNG, 150, out res);
-                    Thread.Sleep(400);
-
-                    // Click matching node in TreeListView via MSAA if needed
-                    if (rpt.TreeListViewHwnd != IntPtr.Zero)
+                    // Fast path: if RIS00B0300302 node is already visible in TreeListView, click it directly!
+                    bool clickedVisible = (rpt.TreeListViewHwnd != IntPtr.Zero && TrySelectReportInTree(rpt.TreeListViewHwnd, ReportCode));
+                    if (clickedVisible)
                     {
-                        TrySelectReportInTree(rpt.TreeListViewHwnd, ReportCode);
+                        int waitDirect = 0;
+                        while (waitDirect < 1200)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            Thread.Sleep(100);
+                            waitDirect += 100;
+                            List<ControlInfo> cs = Win32Helper.ScanWindowControls(rootHwnd, pid, 0, true);
+                            rpt = FindRpt02Controls(cs, false);
+                            if (rpt.HasCoreParams && rpt.BtnExportHwnd != IntPtr.Zero)
+                                break;
+                        }
                     }
 
-                    int waitParam = 0;
-                    while (waitParam < 8000)
+                    if (!rpt.HasCoreParams)
                     {
-                        ct.ThrowIfCancellationRequested();
-                        Thread.Sleep(150);
-                        waitParam += 150;
-                        List<ControlInfo> cs = Win32Helper.ScanWindowControls(rootHwnd, pid, 0, true);
-                        rpt = FindRpt02Controls(cs);
-                        if (rpt.HasCoreParams && rpt.BtnExportHwnd != IntPtr.Zero)
-                            break;
+                        bool f1;
+                        Win32Helper.TrySetFocusCrossThread(rootHwnd, rpt.TxtTimHwnd, out f1);
+                        Win32Helper.SetEditTextReliable(rpt.TxtTimHwnd, ReportCode);
+                        Thread.Sleep(400);
+
+                        // Press Enter on search box
+                        IntPtr res;
+                        Win32Helper.SendMessageTimeout(rpt.TxtTimHwnd, Win32Helper.WM_KEYDOWN, (IntPtr)Win32Helper.VK_RETURN, IntPtr.Zero, Win32Helper.SMTO_ABORTIFHUNG, 150, out res);
+                        Win32Helper.SendMessageTimeout(rpt.TxtTimHwnd, Win32Helper.WM_KEYUP, (IntPtr)Win32Helper.VK_RETURN, IntPtr.Zero, Win32Helper.SMTO_ABORTIFHUNG, 150, out res);
+                        Thread.Sleep(350);
+
+                        // Click matching node in TreeListView via MSAA (DPI-safe client offset!)
+                        if (rpt.TreeListViewHwnd != IntPtr.Zero)
+                        {
+                            TrySelectReportInTree(rpt.TreeListViewHwnd, ReportCode);
+                        }
+
+                        int waitParam = 0;
+                        while (waitParam < 6000)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            Thread.Sleep(120);
+                            waitParam += 120;
+                            List<ControlInfo> cs = Win32Helper.ScanWindowControls(rootHwnd, pid, 0, true);
+                            rpt = FindRpt02Controls(cs, false);
+                            if (rpt.HasCoreParams && rpt.BtnExportHwnd != IntPtr.Zero)
+                                break;
+                        }
                     }
 
                     if (!rpt.HasCoreParams)
@@ -610,26 +917,42 @@ namespace HisStats
 
                 ct.ThrowIfCancellationRequested();
 
-                // Step 3: Fill parameters
+                // Step 3: Fill only parameters that don't already match
                 IntPtr focusAnchor = rpt.BtnExportHwnd != IntPtr.Zero ? rpt.BtnExportHwnd : rpt.TxtTimHwnd;
 
-                progress("Đang đặt Từ ngày " + fromDate.ToString("dd/MM/yyyy") + " → Đến ngày " + toDate.ToString("dd/MM/yyyy") + "...");
-                if (!Win32Helper.SetDateEntryText(rpt.DateFromHwnd, focusAnchor, fromDate))
-                    throw new InvalidOperationException("Không đặt được tham số 'Từ ngày' trên màn hình báo cáo.");
-                if (!Win32Helper.SetDateEntryText(rpt.DateToHwnd, focusAnchor, toDate))
-                    throw new InvalidOperationException("Không đặt được tham số 'Đến ngày' trên màn hình báo cáo.");
+                string curFrom = (Win32Helper.GetWindowTextFast(rpt.DateFromHwnd) ?? "").Trim();
+                string curTo = (Win32Helper.GetWindowTextFast(rpt.DateToHwnd) ?? "").Trim();
+                bool needFrom = !Win32Helper.MatchesDateDay(curFrom, fromDate);
+                bool needTo = !Win32Helper.MatchesDateDay(curTo, toDate);
+                if (needFrom || needTo)
+                {
+                    progress("Đang đặt Từ ngày " + fromDate.ToString("dd/MM/yyyy") + " → Đến ngày " + toDate.ToString("dd/MM/yyyy") + "...");
+                    if (needFrom && !Win32Helper.SetDateEntryText(rpt.DateFromHwnd, focusAnchor, fromDate))
+                        throw new InvalidOperationException("Không đặt được tham số 'Từ ngày' trên màn hình báo cáo.");
+                    if (needTo && !Win32Helper.SetDateEntryText(rpt.DateToHwnd, focusAnchor, toDate))
+                        throw new InvalidOperationException("Không đặt được tham số 'Đến ngày' trên màn hình báo cáo.");
+                }
 
-                progress("Đang xóa lọc Nhóm dịch vụ & Người duyệt để lấy tất cả...");
-                Win32Helper.ClearComboAndEdit(rpt.NhomDichVuComboHwnd, rpt.NhomDichVuEditHwnd, focusAnchor);
-                Win32Helper.ClearComboAndEdit(rpt.NguoiDuyetComboHwnd, rpt.NguoiDuyetEditHwnd, focusAnchor);
+                string curNhom = ReadComboEffectiveText(rpt.NhomDichVuComboHwnd, rpt.NhomDichVuEditHwnd);
+                string curNguoi = ReadComboEffectiveText(rpt.NguoiDuyetComboHwnd, rpt.NguoiDuyetEditHwnd);
+                if (!string.IsNullOrWhiteSpace(curNhom) || !string.IsNullOrWhiteSpace(curNguoi))
+                {
+                    progress("Đang xóa lọc Nhóm dịch vụ & Người duyệt để lấy tất cả...");
+                    if (!string.IsNullOrWhiteSpace(curNhom))
+                        Win32Helper.ClearComboAndEdit(rpt.NhomDichVuComboHwnd, rpt.NhomDichVuEditHwnd, focusAnchor);
+                    if (!string.IsNullOrWhiteSpace(curNguoi))
+                        Win32Helper.ClearComboAndEdit(rpt.NguoiDuyetComboHwnd, rpt.NguoiDuyetEditHwnd, focusAnchor);
+                }
 
                 if (rpt.TrangThaiDuyetComboHwnd != IntPtr.Zero)
                 {
+                    string curState = ReadComboEffectiveText(rpt.TrangThaiDuyetComboHwnd, rpt.TrangThaiDuyetEditHwnd);
                     if (includeUnapproved)
                     {
-                        Win32Helper.ClearComboAndEdit(rpt.TrangThaiDuyetComboHwnd, rpt.TrangThaiDuyetEditHwnd, focusAnchor);
+                        if (!string.IsNullOrWhiteSpace(curState))
+                            Win32Helper.ClearComboAndEdit(rpt.TrangThaiDuyetComboHwnd, rpt.TrangThaiDuyetEditHwnd, focusAnchor);
                     }
-                    else
+                    else if (UltrasoundClassifier.NormalizeText(curState).IndexOf("da duyet", StringComparison.Ordinal) < 0)
                     {
                         List<string> stateItems = Win32Helper.ReadComboItems(rpt.TrangThaiDuyetComboHwnd);
                         int approvedIdx = -1;
@@ -647,135 +970,34 @@ namespace HisStats
                     }
                 }
 
-                Thread.Sleep(150);
+                Thread.Sleep(80);
                 ct.ThrowIfCancellationRequested();
 
-                // Step 4: Prepare unique output file & click btnExport
-                if (!Directory.Exists(exportFolder))
-                    Directory.CreateDirectory(exportFolder);
-
-                string outPathCandidate = Path.Combine(
-                    exportFolder,
-                    ReportCode + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".xlsx");
-                outPath = outPathCandidate;
-                if (File.Exists(outPath))
-                {
-                    try { File.Delete(outPath); } catch { }
-                }
-
+                // Step 4: Click btnExport and wait for SaveFileDialog / output file
                 HashSet<IntPtr> beforeWins = new HashSet<IntPtr>(Win32Helper.GetTopLevelWindowsForPid(pid));
                 beforeWins.Add(rootHwnd);
 
                 progress("Đang bấm 'Xuất excel' và chờ eHospital tạo dữ liệu...");
                 Win32Helper.ClickControlAsync(rpt.BtnExportHwnd);
 
-                bool savedDialogHandled = false;
-                HashSet<IntPtr> handledDialogs = new HashSet<IntPtr>();
-                int elapsed = 0;
-                const int timeoutMs = 60000;
-                const int pollMs = 150;
-
-                while (elapsed < timeoutMs)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    Thread.Sleep(pollMs);
-                    elapsed += pollMs;
-
-                    // Check if file finished writing after save dialog was submitted
-                    if (savedDialogHandled && File.Exists(outPath))
-                    {
-                        long sz1 = 0;
-                        try { sz1 = new FileInfo(outPath).Length; } catch { sz1 = 0; }
-                        if (sz1 > 1024)
-                        {
-                            Thread.Sleep(250);
-                            long sz2 = 0;
-                            try { sz2 = new FileInfo(outPath).Length; } catch { sz2 = 0; }
-                            if (sz2 == sz1 && CanOpenFileRead(outPath))
-                            {
-                                break;
-                            }
-                        }
-                    }
-
-                    List<IntPtr> topWins = Win32Helper.GetTopLevelWindowsForPid(pid);
-                    for (int i = 0; i < topWins.Count; i++)
-                    {
-                        IntPtr w = topWins[i];
-                        if (w == rootHwnd || beforeWins.Contains(w) || handledDialogs.Contains(w)) continue;
-                        if (!Win32Helper.IsWindow(w) || !Win32Helper.IsWindowVisible(w)) continue;
-
-                        string cls = Win32Helper.GetWindowClassName(w);
-                        string title = (Win32Helper.GetWindowTextFast(w) ?? "").Trim();
-
-                        // Handle standard SaveFileDialog (#32770)
-                        if (cls == "#32770" && !savedDialogHandled)
-                        {
-                            List<ControlInfo> dlgCtrls = Win32Helper.ScanWindowControls(w, pid, 0, true);
-                            ControlInfo fileEdit = FindSaveDialogFileNameEdit(dlgCtrls);
-                            ControlInfo saveBtn = FindSaveDialogSaveButton(dlgCtrls);
-                            if (fileEdit != null && saveBtn != null)
-                            {
-                                progress("Đang lưu file Excel tạm...");
-                                Win32Helper.SetEditTextReliable(fileEdit.Hwnd, outPath);
-                                Thread.Sleep(120);
-                                Win32Helper.ClickControlAsync(saveBtn.Hwnd);
-                                savedDialogHandled = true;
-                                handledDialogs.Add(w);
-                                continue;
-                            }
-                        }
-
-                        List<ControlInfo> cs = Win32Helper.ScanWindowControls(w, pid, 40, true);
-                        if (IsLoadingWindow(title, cs))
-                        {
-                            if (elapsed > timeoutMs - 8000) elapsed = timeoutMs - 8000;
-                            continue;
-                        }
-
-                        string msgText = ExtractMessageText(cs);
-                        if (cls == "#32770" || IsBubbleForm(cs))
-                        {
-                            // Overwrite confirm after Save
-                            ControlInfo yesBtn = FindButtonByText(cs, "Yes", "Có");
-                            if (savedDialogHandled && yesBtn != null && !LooksLikeErrorMessage(msgText))
-                            {
-                                Win32Helper.ClickControlAsync(yesBtn.Hwnd);
-                                handledDialogs.Add(w);
-                                continue;
-                            }
-
-                            // Success message after save
-                            ControlInfo okBtn = FindButtonByText(cs, "OK", "Đồng ý");
-                            if (savedDialogHandled && okBtn != null && !LooksLikeErrorMessage(msgText))
-                            {
-                                Win32Helper.ClickControlAsync(okBtn.Hwnd);
-                                handledDialogs.Add(w);
-                                continue;
-                            }
-
-                            // Error / no data message
-                            if (!string.IsNullOrEmpty(msgText) && (LooksLikeErrorMessage(msgText) || !savedDialogHandled))
-                            {
-                                if (okBtn != null) Win32Helper.ClickControlAsync(okBtn.Hwnd);
-                                throw new InvalidOperationException("eHospital báo lỗi khi xuất báo cáo: " + msgText);
-                            }
-                        }
-                    }
-                }
-
-                if (!File.Exists(outPath))
-                {
-                    throw new TimeoutException(
-                        savedDialogHandled
-                            ? "Đã bấm Lưu nhưng file Excel chưa xuất xong sau 60 giây."
-                            : "Quá thời gian chờ hộp thoại lưu file Excel từ eHospital (60 giây).");
-                }
+                bool sawResp;
+                WaitForExportAfterClick(
+                    rootHwnd,
+                    pid,
+                    beforeWins,
+                    outPath,
+                    enableHiddenFastExport,
+                    0,
+                    60000,
+                    progress,
+                    ct,
+                    out sawResp);
 
                 progress("Đang đọc và phân loại dữ liệu...");
                 ParsedReportResult parsed = RisExcelParser.ParseFile(outPath);
                 parsedOk = true;
                 parsed.LoggedInDoctor = loggedInDoctor;
+                parsed.UsedHiddenFastExport = false;
                 return parsed;
             }
             finally
@@ -792,7 +1014,7 @@ namespace HisStats
                     {
                     }
                 }
-                if (returnToRis03 && status.TabNavHwnd != IntPtr.Zero && Win32Helper.IsWindow(status.TabNavHwnd))
+                if (switchedTab && returnToRis03 && status.TabNavHwnd != IntPtr.Zero && Win32Helper.IsWindow(status.TabNavHwnd))
                 {
                     try
                     {
@@ -806,6 +1028,160 @@ namespace HisStats
                     }
                 }
             }
+        }
+
+        public static bool LooksLikeSaveFileDialog(string title, List<ControlInfo> dlgCtrls)
+        {
+            string t = (title ?? "").Trim();
+            if (t.IndexOf("Save", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                t.IndexOf("Lưu", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            return FindSaveDialogFileNameEdit(dlgCtrls) != null ||
+                   FindSaveDialogSaveButton(dlgCtrls) != null;
+        }
+
+        private static bool WaitForExportAfterClick(
+            IntPtr rootHwnd,
+            int pid,
+            HashSet<IntPtr> beforeWins,
+            string outPath,
+            bool useCloak,
+            int initialResponseTimeoutMs,
+            int totalTimeoutMs,
+            Action<string> progress,
+            CancellationToken ct,
+            out bool sawResponse)
+        {
+            sawResponse = false;
+            bool savedDialogHandled = false;
+            HashSet<IntPtr> handledDialogs = new HashSet<IntPtr>();
+            int hardMaxMs = Math.Max(totalTimeoutMs * 2, 120000);
+            Stopwatch totalSw = Stopwatch.StartNew();
+            Stopwatch idleSw = Stopwatch.StartNew();
+            const int pollMs = 70;
+
+            while (idleSw.ElapsedMilliseconds < totalTimeoutMs && totalSw.ElapsedMilliseconds < hardMaxMs)
+            {
+                ct.ThrowIfCancellationRequested();
+                Thread.Sleep(pollMs);
+
+                if (savedDialogHandled && File.Exists(outPath))
+                {
+                    long sz1 = 0;
+                    try { sz1 = new FileInfo(outPath).Length; } catch { sz1 = 0; }
+                    if (sz1 > 1024)
+                    {
+                        Thread.Sleep(120);
+                        long sz2 = 0;
+                        try { sz2 = new FileInfo(outPath).Length; } catch { sz2 = 0; }
+                        if (sz2 == sz1 && CanOpenFileRead(outPath))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                List<IntPtr> topWins = Win32Helper.GetTopLevelWindowsForPid(pid);
+                for (int i = 0; i < topWins.Count; i++)
+                {
+                    IntPtr w = topWins[i];
+                    if (w == rootHwnd || beforeWins.Contains(w) || handledDialogs.Contains(w)) continue;
+                    if (!Win32Helper.IsWindow(w) || !Win32Helper.IsWindowVisible(w)) continue;
+
+                    string cls = Win32Helper.GetWindowClassName(w);
+                    string title = (Win32Helper.GetWindowTextFast(w) ?? "").Trim();
+
+                    // Handle standard SaveFileDialog (#32770)
+                    if (cls == "#32770" && !savedDialogHandled)
+                    {
+                        List<ControlInfo> dlgCtrls = Win32Helper.ScanWindowControls(w, pid, 0, true);
+                        ControlInfo fileEdit = FindSaveDialogFileNameEdit(dlgCtrls);
+                        ControlInfo saveBtn = FindSaveDialogSaveButton(dlgCtrls);
+                        if (fileEdit != null && saveBtn != null)
+                        {
+                            sawResponse = true;
+                            idleSw.Restart();
+                            progress("Đang lưu file Excel tạm...");
+                            using (ScopedSaveDialogCloak cloak = new ScopedSaveDialogCloak(w, useCloak))
+                            {
+                                Win32Helper.SetEditTextReliable(fileEdit.Hwnd, outPath);
+                                Thread.Sleep(70);
+                                Win32Helper.ClickControlAsync(saveBtn.Hwnd);
+                                // Keep cloak briefly until dialog finishes closing so it never flashes uncloaked
+                                int closeWait = 0;
+                                while (closeWait < 280 && Win32Helper.IsWindow(w) && Win32Helper.IsWindowVisible(w))
+                                {
+                                    Thread.Sleep(40);
+                                    closeWait += 40;
+                                }
+                            }
+                            savedDialogHandled = true;
+                            handledDialogs.Add(w);
+                            continue;
+                        }
+                        if (LooksLikeSaveFileDialog(title, dlgCtrls))
+                        {
+                            // Save dialog is still creating its child controls; wait for next poll tick
+                            sawResponse = true;
+                            continue;
+                        }
+                    }
+
+                    List<ControlInfo> cs = Win32Helper.ScanWindowControls(w, pid, 40, true);
+                    if (IsLoadingWindow(title, cs))
+                    {
+                        sawResponse = true;
+                        if (totalSw.ElapsedMilliseconds < hardMaxMs)
+                            idleSw.Restart();
+                        continue;
+                    }
+
+                    string msgText = ExtractMessageText(cs);
+                    if (cls == "#32770" || IsBubbleForm(cs))
+                    {
+                        sawResponse = true;
+                        ControlInfo yesBtn = FindButtonByText(cs, "Yes", "Có");
+                        if (savedDialogHandled && yesBtn != null && !LooksLikeErrorMessage(msgText))
+                        {
+                            Win32Helper.ClickControlAsync(yesBtn.Hwnd);
+                            handledDialogs.Add(w);
+                            idleSw.Restart();
+                            continue;
+                        }
+
+                        ControlInfo okBtn = FindButtonByText(cs, "OK", "Đồng ý");
+                        if (savedDialogHandled && okBtn != null && !LooksLikeErrorMessage(msgText))
+                        {
+                            Win32Helper.ClickControlAsync(okBtn.Hwnd);
+                            handledDialogs.Add(w);
+                            idleSw.Restart();
+                            continue;
+                        }
+
+                        if (!string.IsNullOrEmpty(msgText) && (LooksLikeErrorMessage(msgText) || !savedDialogHandled))
+                        {
+                            if (okBtn != null) Win32Helper.ClickControlAsync(okBtn.Hwnd);
+                            throw new InvalidOperationException("eHospital báo lỗi khi xuất báo cáo: " + msgText);
+                        }
+                    }
+                }
+
+                if (initialResponseTimeoutMs > 0 && !sawResponse && totalSw.ElapsedMilliseconds >= initialResponseTimeoutMs)
+                {
+                    return false;
+                }
+            }
+
+            if (!File.Exists(outPath))
+            {
+                throw new TimeoutException(
+                    savedDialogHandled
+                        ? "Đã bấm Lưu nhưng file Excel chưa xuất xong sau 60 giây."
+                        : "Quá thời gian chờ hộp thoại lưu file Excel từ eHospital (60 giây).");
+            }
+            return true;
         }
 
         public static bool TryFindMenuReportItemReadOnly(IntPtr rootHwnd, int pid)
@@ -953,10 +1329,10 @@ namespace HisStats
                     try { hit.accLocation(out x, out y, out w, out h, 0); } catch { }
                     if (w > 0 && h > 0)
                     {
-                        Win32Helper.POINT pt = new Win32Helper.POINT { X = x + Math.Min(60, w / 2), Y = y + h / 2 };
-                        if (Win32Helper.ScreenToClient(treeHwnd, ref pt))
+                        int cx, cy;
+                        if (Win32Helper.AccScreenPointToClient(treeHwnd, root, x + Math.Min(80, w / 2), y + h / 2, out cx, out cy))
                         {
-                            IntPtr lp = Win32Helper.MakeLParam(pt.X, pt.Y);
+                            IntPtr lp = Win32Helper.MakeLParam(cx, cy);
                             Win32Helper.PostMessage(treeHwnd, Win32Helper.WM_LBUTTONDOWN, (IntPtr)1, lp);
                             Thread.Sleep(25);
                             Win32Helper.PostMessage(treeHwnd, Win32Helper.WM_LBUTTONUP, IntPtr.Zero, lp);
@@ -981,17 +1357,22 @@ namespace HisStats
         private static IAccessible FindAccessibleByText(IAccessible node, string needle, int depth, int maxDepth)
         {
             if (node == null || depth > maxDepth) return null;
+            IAccessible fallbackMatch = null;
             try
             {
                 string nm = "";
                 try { nm = node.get_accName(0) ?? ""; } catch { }
-                if (nm.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
-                    return node;
-
                 string val = "";
                 try { val = node.get_accValue(0) ?? ""; } catch { }
-                if (val.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
-                    return node;
+                if (nm.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    val.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    int x = 0, y = 0, w = 0, h = 0;
+                    try { node.accLocation(out x, out y, out w, out h, 0); } catch { }
+                    if (w > 0 && h > 0)
+                        return node;
+                    fallbackMatch = node;
+                }
 
                 int cnt = 0;
                 try { cnt = node.accChildCount; } catch { cnt = 0; }
@@ -1017,7 +1398,7 @@ namespace HisStats
             catch
             {
             }
-            return null;
+            return fallbackMatch;
         }
 
         private static ControlInfo FindSaveDialogFileNameEdit(List<ControlInfo> dlgCtrls)

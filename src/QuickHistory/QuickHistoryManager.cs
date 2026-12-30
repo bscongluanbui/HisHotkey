@@ -395,6 +395,7 @@ namespace HisQuickHistory
 
             Label lc2Hint = new Label();
             lc2Hint.Text = "Rê chuột vào khung xem nhanh sẽ tự rõ lên (~90%) để dễ đọc & bấm Xem / Copy.";
+            lc2Hint.UseMnemonic = false;
             lc2Hint.ForeColor = Color.FromArgb(100, 116, 139);
             lc2Hint.Font = new Font("Segoe UI", 8.2F, FontStyle.Regular);
             lc2Hint.Location = new Point(S(16), S(108));
@@ -407,7 +408,7 @@ namespace HisQuickHistory
 
             _cardModalities.Controls.Add(CreateCardTitle("3. Phân hệ áp dụng & Tùy chọn lọc", S(16), S(11)));
 
-            _chkSieuAm = new CheckBox { Text = "Siêu âm (& SA tim)", Location = new Point(S(18), S(38)), AutoSize = true, Font = new Font("Segoe UI", 8.75F) };
+            _chkSieuAm = new CheckBox { Text = "Siêu âm (& SA tim)", UseMnemonic = false, Location = new Point(S(18), S(38)), AutoSize = true, Font = new Font("Segoe UI", 8.75F) };
             _chkSieuAm.CheckedChanged += delegate { if (!_updatingUi) { _config.EnableSieuAm = _chkSieuAm.Checked; _config.Save(); } };
             _cardModalities.Controls.Add(_chkSieuAm);
 
@@ -427,7 +428,7 @@ namespace HisQuickHistory
             _chkAutoBootstrap.CheckedChanged += delegate { if (!_updatingUi) { _config.AutoBootstrapBenhSuTab = _chkAutoBootstrap.Checked; _config.Save(); } };
             _cardModalities.Controls.Add(_chkAutoBootstrap);
 
-            _chkExcludeCurrent = new CheckBox { Text = "Ẩn chính ca đang mở & chỉ định chưa làm (mục All bỏ Điện tim)", Location = new Point(S(18), S(95)), AutoSize = true, Font = new Font("Segoe UI", 8.75F) };
+            _chkExcludeCurrent = new CheckBox { Text = "Ẩn chính ca đang mở & chỉ định chưa làm (mục All bỏ Điện tim)", UseMnemonic = false, Location = new Point(S(18), S(95)), AutoSize = true, Font = new Font("Segoe UI", 8.75F) };
             _chkExcludeCurrent.CheckedChanged += delegate
             {
                 if (_updatingUi) return;
@@ -1529,6 +1530,7 @@ namespace HisQuickHistory
         {
             Label l = new Label();
             l.Text = text;
+            l.UseMnemonic = false;
             l.Location = new Point(x, y);
             l.AutoSize = true;
             l.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);

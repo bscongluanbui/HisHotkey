@@ -84,6 +84,7 @@ namespace HisStats
         private readonly FloatingStatsButton _floatingBtn;
         private readonly Font _gridBoldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
         private readonly Font _panelFont = new Font("Segoe UI", 9F, FontStyle.Regular);
+        private readonly Font _exportTimeFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
         private bool _started = false;
         private bool _shutdownDone = false;
 
@@ -143,6 +144,11 @@ namespace HisStats
         private Button _btnFetchHis;
         private Button _btnCancelFetch;
         private Button _btnOpenExcel;
+        private Panel _pnlExportTime;
+        private Label _lblExportTime;
+        private ToolTip _exportTimeToolTip;
+        private System.Windows.Forms.Timer _exportTimeAgeTimer;
+        private Color _exportTimeBorderColor = Color.FromArgb(203, 213, 225);
         private ComboBox _cboDoctor;
         private Button _btnOnlyMe;
         private ComboBox _cboGroup;
@@ -151,6 +157,7 @@ namespace HisStats
         private ComboBox _cboShift;
         private TextBox _txtSearchService;
         private CheckBox _chkShowFloating;
+        private CheckBox _chkFastHiddenExport;
 
         // KPI labels
         private Label _kpiTotalVal;
@@ -278,6 +285,12 @@ namespace HisStats
             }
             try
             {
+                if (_exportTimeAgeTimer != null)
+                    _exportTimeAgeTimer.Stop();
+            }
+            catch { }
+            try
+            {
                 if (_floatingBtn != null && !_floatingBtn.IsDisposed)
                 {
                     _floatingBtn.StopTracking();
@@ -338,10 +351,10 @@ namespace HisStats
             _btnExportExcel.Click += delegate { ExportReport(); };
             pnlFooter.Controls.Add(_btnExportExcel);
 
-            // Top control card (date + fetch buttons + filters)
+            // Top control card (date + fetch buttons + export timestamp + filters)
             Panel pnlTop = new Panel();
             pnlTop.Dock = DockStyle.Top;
-            pnlTop.Height = S(132);
+            pnlTop.Height = S(156);
             pnlTop.Padding = new Padding(S(14), S(10), S(14), S(6));
             pnlTop.BackColor = Color.FromArgb(241, 245, 249);
             Controls.Add(pnlTop);
@@ -351,55 +364,64 @@ namespace HisStats
             cardFetch.Dock = DockStyle.Fill;
             cardFetch.Width = Math.Max(S(600), ClientSize.Width - pnlTop.Padding.Left - pnlTop.Padding.Right);
             cardFetch.BackColor = Color.White;
-            cardFetch.Paint += DrawCardBorder;
+            cardFetch.Paint += delegate(object s, PaintEventArgs e)
+            {
+                DrawCardBorder(s, e);
+                using (Pen divPen = new Pen(Color.FromArgb(226, 232, 240), 1f))
+                {
+                    int divY = S(69);
+                    e.Graphics.DrawLine(divPen, S(12), divY, Math.Max(S(12), cardFetch.Width - S(12)), divY);
+                }
+            };
+            cardFetch.Resize += delegate { cardFetch.Invalidate(); };
             pnlTop.Controls.Add(cardFetch);
 
             // Row 1: Date range + Quick buttons + Fetch / Cancel / Open Excel
             Label lblFrom = new Label();
             lblFrom.Text = "Từ ngày:";
             lblFrom.AutoSize = true;
-            lblFrom.Location = new Point(S(14), S(12));
+            lblFrom.Location = new Point(S(10), S(12));
             cardFetch.Controls.Add(lblFrom);
 
             _dtFrom = new DateTimePicker();
             _dtFrom.Format = DateTimePickerFormat.Custom;
             _dtFrom.CustomFormat = "dd/MM/yyyy";
             _dtFrom.Value = DateTime.Today;
-            _dtFrom.Size = new Size(S(104), S(24));
-            _dtFrom.Location = new Point(S(68), S(8));
+            _dtFrom.Size = new Size(S(92), S(24));
+            _dtFrom.Location = new Point(S(62), S(8));
             cardFetch.Controls.Add(_dtFrom);
 
             Label lblTo = new Label();
             lblTo.Text = "Đến ngày:";
             lblTo.AutoSize = true;
-            lblTo.Location = new Point(S(182), S(12));
+            lblTo.Location = new Point(S(160), S(12));
             cardFetch.Controls.Add(lblTo);
 
             _dtTo = new DateTimePicker();
             _dtTo.Format = DateTimePickerFormat.Custom;
             _dtTo.CustomFormat = "dd/MM/yyyy";
             _dtTo.Value = DateTime.Today;
-            _dtTo.Size = new Size(S(104), S(24));
-            _dtTo.Location = new Point(S(246), S(8));
+            _dtTo.Size = new Size(S(92), S(24));
+            _dtTo.Location = new Point(S(220), S(8));
             cardFetch.Controls.Add(_dtTo);
 
-            Button btnToday = CreateFlatChip("Hôm nay", S(64));
-            btnToday.Location = new Point(S(360), S(8));
+            Button btnToday = CreateFlatChip("Hôm nay", S(54));
+            btnToday.Location = new Point(S(318), S(8));
             btnToday.Click += delegate { _dtFrom.Value = DateTime.Today; _dtTo.Value = DateTime.Today; };
             cardFetch.Controls.Add(btnToday);
 
-            Button btnYest = CreateFlatChip("Hôm qua", S(64));
-            btnYest.Location = new Point(S(430), S(8));
+            Button btnYest = CreateFlatChip("Hôm qua", S(54));
+            btnYest.Location = new Point(S(375), S(8));
             btnYest.Click += delegate { _dtFrom.Value = DateTime.Today.AddDays(-1); _dtTo.Value = DateTime.Today.AddDays(-1); };
             cardFetch.Controls.Add(btnYest);
 
-            Button btn7d = CreateFlatChip("7 ngày", S(56));
-            btn7d.Location = new Point(S(500), S(8));
+            Button btn7d = CreateFlatChip("7 ngày", S(46));
+            btn7d.Location = new Point(S(432), S(8));
             btn7d.Click += delegate { _dtFrom.Value = DateTime.Today.AddDays(-6); _dtTo.Value = DateTime.Today; };
             cardFetch.Controls.Add(btn7d);
 
-            Button btnMonth = CreateFlatChip("Tháng này", S(72));
-            btnMonth.Location = new Point(S(562), S(8));
+            Button btnMonth = CreateFlatChip("Tháng này", S(60));
+            btnMonth.Location = new Point(S(481), S(8));
             btnMonth.Click += delegate
             {
                 DateTime now = DateTime.Today;
@@ -408,14 +430,14 @@ namespace HisStats
             };
             cardFetch.Controls.Add(btnMonth);
 
-            _btnOpenExcel = CreateButton("Mở file Excel...", Color.FromArgb(71, 85, 105), S(118), S(30));
-            _btnOpenExcel.Location = new Point(cardFetch.Width - S(132), S(6));
+            _btnOpenExcel = CreateButton("Mở Excel...", Color.FromArgb(71, 85, 105), S(108), S(30));
+            _btnOpenExcel.Location = new Point(cardFetch.Width - S(118), S(6));
             _btnOpenExcel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnOpenExcel.Click += delegate { OpenExcelDialog(); };
             cardFetch.Controls.Add(_btnOpenExcel);
 
-            _btnCancelFetch = CreateButton("Hủy", Color.FromArgb(220, 38, 38), S(56), S(30));
-            _btnCancelFetch.Location = new Point(cardFetch.Width - S(194), S(6));
+            _btnCancelFetch = CreateButton("Hủy", Color.FromArgb(220, 38, 38), S(48), S(30));
+            _btnCancelFetch.Location = new Point(cardFetch.Width - S(170), S(6));
             _btnCancelFetch.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnCancelFetch.Visible = false;
             _btnCancelFetch.Click += delegate
@@ -424,46 +446,85 @@ namespace HisStats
             };
             cardFetch.Controls.Add(_btnCancelFetch);
 
-            _btnFetchHis = CreateButton("Lấy dữ liệu từ HIS", Color.FromArgb(16, 185, 129), S(148), S(30));
-            _btnFetchHis.Location = new Point(cardFetch.Width - S(348), S(6));
+            _btnFetchHis = CreateButton("Lấy dữ liệu từ HIS", Color.FromArgb(16, 185, 129), S(138), S(30));
+            _btnFetchHis.Location = new Point(cardFetch.Width - S(314), S(6));
             _btnFetchHis.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnFetchHis.Click += delegate { StartFetchFromHis(); };
             cardFetch.Controls.Add(_btnFetchHis);
 
+            // Export timestamp badge directly below "Lấy dữ liệu từ HIS"
+            _pnlExportTime = new Panel();
+            _pnlExportTime.Location = new Point(cardFetch.Width - S(314), S(39));
+            _pnlExportTime.Size = new Size(S(304), S(24));
+            _pnlExportTime.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _pnlExportTime.BackColor = Color.FromArgb(248, 250, 252);
+            _pnlExportTime.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(_exportTimeBorderColor, 1f))
+                    e.Graphics.DrawRectangle(pen, 0, 0, _pnlExportTime.Width - 1, _pnlExportTime.Height - 1);
+            };
+            _pnlExportTime.Resize += delegate { _pnlExportTime.Invalidate(); };
+            cardFetch.Controls.Add(_pnlExportTime);
+
+            _lblExportTime = new Label();
+            _lblExportTime.Dock = DockStyle.Fill;
+            _lblExportTime.TextAlign = ContentAlignment.MiddleLeft;
+            _lblExportTime.Padding = new Padding(S(8), 0, S(6), 0);
+            _lblExportTime.AutoEllipsis = true;
+            _lblExportTime.UseMnemonic = false;
+            _lblExportTime.Font = _exportTimeFont;
+            _lblExportTime.ForeColor = Color.FromArgb(100, 116, 139);
+            _lblExportTime.BackColor = Color.Transparent;
+            _pnlExportTime.Controls.Add(_lblExportTime);
+
+            _exportTimeToolTip = new ToolTip();
+            _exportTimeToolTip.ShowAlways = true;
+            _exportTimeToolTip.InitialDelay = 250;
+            _exportTimeToolTip.ReshowDelay = 100;
+            _exportTimeToolTip.AutoPopDelay = 12000;
+
+            _exportTimeAgeTimer = new System.Windows.Forms.Timer();
+            _exportTimeAgeTimer.Interval = 60000;
+            _exportTimeAgeTimer.Tick += delegate
+            {
+                if (!_isFetching && !IsDisposed)
+                    UpdateExportTimeBadge();
+            };
+
             // Row 2: Doctor + Group + US Type + Patient Type
             Label lblDoc = new Label();
-            lblDoc.Text = "Bác sĩ duyệt:";
+            lblDoc.Text = "BS duyệt:";
             lblDoc.AutoSize = true;
-            lblDoc.Location = new Point(S(14), S(50));
+            lblDoc.Location = new Point(S(10), S(80));
             cardFetch.Controls.Add(lblDoc);
 
             _cboDoctor = new ComboBox();
             _cboDoctor.DropDownStyle = ComboBoxStyle.DropDownList;
             _cboDoctor.DropDownWidth = S(260);
-            _cboDoctor.Size = new Size(S(195), S(24));
-            _cboDoctor.Location = new Point(S(92), S(46));
+            _cboDoctor.Size = new Size(S(178), S(24));
+            _cboDoctor.Location = new Point(S(72), S(76));
             _cboDoctor.SelectedIndexChanged += delegate
             {
                 if (!_updatingFilters) ApplyFiltersAndRender();
             };
             cardFetch.Controls.Add(_cboDoctor);
 
-            _btnOnlyMe = CreateFlatChip("Chỉ mình tôi", S(82));
-            _btnOnlyMe.Location = new Point(S(293), S(46));
+            _btnOnlyMe = CreateFlatChip("Chỉ mình tôi", S(76));
+            _btnOnlyMe.Location = new Point(S(254), S(76));
             _btnOnlyMe.Click += delegate { SelectLoggedInDoctor(); };
             cardFetch.Controls.Add(_btnOnlyMe);
 
             Label lblGrp = new Label();
             lblGrp.Text = "Nhóm:";
             lblGrp.AutoSize = true;
-            lblGrp.Location = new Point(S(386), S(50));
+            lblGrp.Location = new Point(S(336), S(80));
             cardFetch.Controls.Add(lblGrp);
 
             _cboGroup = new ComboBox();
             _cboGroup.DropDownStyle = ComboBoxStyle.DropDownList;
             _cboGroup.DropDownWidth = S(230);
-            _cboGroup.Size = new Size(S(148), S(24));
-            _cboGroup.Location = new Point(S(430), S(46));
+            _cboGroup.Size = new Size(S(140), S(24));
+            _cboGroup.Location = new Point(S(378), S(76));
             _cboGroup.SelectedIndexChanged += delegate
             {
                 if (!_updatingFilters)
@@ -477,13 +538,13 @@ namespace HisStats
             Label lblUs = new Label();
             lblUs.Text = "Loại SA:";
             lblUs.AutoSize = true;
-            lblUs.Location = new Point(S(588), S(50));
+            lblUs.Location = new Point(S(524), S(80));
             cardFetch.Controls.Add(lblUs);
 
             _cboUsType = new ComboBox();
             _cboUsType.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cboUsType.Size = new Size(S(142), S(24));
-            _cboUsType.Location = new Point(S(641), S(46));
+            _cboUsType.Size = new Size(S(134), S(24));
+            _cboUsType.Location = new Point(S(576), S(76));
             _cboUsType.SelectedIndexChanged += delegate
             {
                 if (!_updatingFilters) ApplyFiltersAndRender();
@@ -493,33 +554,33 @@ namespace HisStats
             Label lblPt = new Label();
             lblPt.Text = "ĐT:";
             lblPt.AutoSize = true;
-            lblPt.Location = new Point(S(794), S(50));
+            lblPt.Location = new Point(S(716), S(80));
             cardFetch.Controls.Add(lblPt);
 
             _cboPatientType = new ComboBox();
             _cboPatientType.DropDownStyle = ComboBoxStyle.DropDownList;
             _cboPatientType.Items.AddRange(new object[] { "Tất cả", "Ngoại trú", "Nội trú" });
             _cboPatientType.SelectedIndex = 0;
-            _cboPatientType.Size = new Size(S(92), S(24));
-            _cboPatientType.Location = new Point(S(822), S(46));
+            _cboPatientType.Size = new Size(S(88), S(24));
+            _cboPatientType.Location = new Point(S(742), S(76));
             _cboPatientType.SelectedIndexChanged += delegate
             {
                 if (!_updatingFilters) ApplyFiltersAndRender();
             };
             cardFetch.Controls.Add(_cboPatientType);
 
-            // Row 3: Time slot filter + Service search + Floating button checkbox
+            // Row 3: Time slot filter + Service search + Floating button checkbox + Hidden fast export checkbox
             Label lblShift = new Label();
             lblShift.Text = "Khung giờ:";
             lblShift.AutoSize = true;
-            lblShift.Location = new Point(S(14), S(86));
+            lblShift.Location = new Point(S(10), S(114));
             cardFetch.Controls.Add(lblShift);
 
             _cboShift = new ComboBox();
             _cboShift.DropDownStyle = ComboBoxStyle.DropDownList;
             _cboShift.DropDownWidth = S(275);
-            _cboShift.Size = new Size(S(228), S(24));
-            _cboShift.Location = new Point(S(84), S(82));
+            _cboShift.Size = new Size(S(172), S(24));
+            _cboShift.Location = new Point(S(76), S(110));
             _cboShift.Items.AddRange(ShiftFilter.GetAllOptions());
             _cboShift.SelectedIndex = 0;
             _cboShift.SelectedIndexChanged += delegate
@@ -535,12 +596,12 @@ namespace HisStats
             Label lblSearch = new Label();
             lblSearch.Text = "Tìm dịch vụ:";
             lblSearch.AutoSize = true;
-            lblSearch.Location = new Point(S(322), S(86));
+            lblSearch.Location = new Point(S(254), S(114));
             cardFetch.Controls.Add(lblSearch);
 
             _txtSearchService = new TextBox();
-            _txtSearchService.Size = new Size(S(200), S(24));
-            _txtSearchService.Location = new Point(S(398), S(82));
+            _txtSearchService.Size = new Size(S(126), S(24));
+            _txtSearchService.Location = new Point(S(326), S(110));
             _txtSearchService.TextChanged += delegate
             {
                 if (!_updatingFilters) ApplyFiltersAndRender();
@@ -548,10 +609,10 @@ namespace HisStats
             cardFetch.Controls.Add(_txtSearchService);
 
             _chkShowFloating = new CheckBox();
-            _chkShowFloating.Text = "Hiện nút \"Thống kê\" cạnh chữ \"Tất cả\" trên RIS03";
+            _chkShowFloating.Text = "Nút \"Thống kê\" (RIS03)";
             _chkShowFloating.AutoSize = true;
             _chkShowFloating.Checked = _config.ShowFloatingButton;
-            _chkShowFloating.Location = new Point(S(612), S(84));
+            _chkShowFloating.Location = new Point(S(462), S(112));
             _chkShowFloating.ForeColor = Color.FromArgb(51, 65, 85);
             _chkShowFloating.CheckedChanged += delegate
             {
@@ -561,6 +622,24 @@ namespace HisStats
                 if (_onConfigChanged != null) _onConfigChanged();
             };
             cardFetch.Controls.Add(_chkShowFloating);
+
+            _chkFastHiddenExport = new CheckBox();
+            _chkFastHiddenExport.Text = "Xuất nhanh không chuyển tab";
+            _chkFastHiddenExport.AutoSize = true;
+            _chkFastHiddenExport.Checked = _config.EnableHiddenFastExport;
+            _chkFastHiddenExport.Location = new Point(S(626), S(112));
+            _chkFastHiddenExport.ForeColor = Color.FromArgb(51, 65, 85);
+            _chkFastHiddenExport.CheckedChanged += delegate
+            {
+                _config.EnableHiddenFastExport = _chkFastHiddenExport.Checked;
+                _config.Save();
+            };
+            cardFetch.Controls.Add(_chkFastHiddenExport);
+            _exportTimeToolTip.SetToolTip(
+                _chkFastHiddenExport,
+                "Bấm xuất trực tiếp trên tab THỰC THI BÁO CÁO ẩn khi cùng ngày (không nhảy tab, không giật focus). Tự chuyển về xuất chuẩn khi đổi ngày.");
+
+            UpdateExportTimeBadge();
 
             // KPI row
             Panel pnlKpi = new Panel();
@@ -875,6 +954,7 @@ namespace HisStats
 
             _lblXqDetailHeader = new Label();
             _lblXqDetailHeader.Text = "Chi tiết dịch vụ X-Quang theo tên HIS & bác sĩ duyệt";
+            _lblXqDetailHeader.UseMnemonic = false;
             _lblXqDetailHeader.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
             _lblXqDetailHeader.ForeColor = Color.FromArgb(51, 65, 85);
             _lblXqDetailHeader.AutoSize = true;
@@ -928,6 +1008,7 @@ namespace HisStats
 
             _lblUsDetailHeader = new Label();
             _lblUsDetailHeader.Text = "Chi tiết dịch vụ Siêu âm theo tên HIS & bác sĩ duyệt";
+            _lblUsDetailHeader.UseMnemonic = false;
             _lblUsDetailHeader.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
             _lblUsDetailHeader.ForeColor = Color.FromArgb(51, 65, 85);
             _lblUsDetailHeader.AutoSize = true;
@@ -1037,6 +1118,7 @@ namespace HisStats
 
             _lblDailyDetailHeader = new Label();
             _lblDailyDetailHeader.Text = "Chi tiết theo ngày & bác sĩ duyệt (bấm 1 ngày phía trên để lọc)";
+            _lblDailyDetailHeader.UseMnemonic = false;
             _lblDailyDetailHeader.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
             _lblDailyDetailHeader.ForeColor = Color.FromArgb(51, 65, 85);
             _lblDailyDetailHeader.AutoSize = true;
@@ -1182,10 +1264,190 @@ namespace HisStats
             if (disposing)
             {
                 Shutdown();
+                if (_exportTimeAgeTimer != null) { _exportTimeAgeTimer.Stop(); _exportTimeAgeTimer.Dispose(); _exportTimeAgeTimer = null; }
+                if (_exportTimeToolTip != null) { _exportTimeToolTip.Dispose(); _exportTimeToolTip = null; }
+                if (_exportTimeFont != null) { _exportTimeFont.Dispose(); }
                 if (_gridBoldFont != null) _gridBoldFont.Dispose();
                 if (_panelFont != null) _panelFont.Dispose();
             }
             base.Dispose(disposing);
+        }
+
+        public static string FormatExportTimeLabel(DateTime? exportedAt, DateTime now)
+        {
+            if (!exportedAt.HasValue)
+                return "● Thời gian xuất: Chưa có dữ liệu";
+
+            DateTime dt = exportedAt.Value;
+            TimeSpan age = now - dt;
+            string ageText;
+            if (age.TotalMinutes < 1 && age.TotalMinutes >= -2)
+                ageText = "vừa xong";
+            else if (age.TotalMinutes >= 1 && age.TotalMinutes < 60)
+                ageText = ((int)Math.Floor(age.TotalMinutes)) + " phút trước";
+            else if (age.TotalHours >= 1 && age.TotalHours < 24 && dt.Date == now.Date)
+                ageText = ((int)Math.Floor(age.TotalHours)) + " giờ trước";
+            else if (dt.Date == now.Date.AddDays(-1))
+                ageText = "hôm qua";
+            else if (dt.Date < now.Date)
+                ageText = ((int)Math.Max(1, Math.Floor((now.Date - dt.Date).TotalDays))) + " ngày trước";
+            else
+                ageText = "mới xuất";
+
+            return "● Xuất lúc: " + dt.ToString("HH:mm:ss  dd/MM/yyyy") + " (" + ageText + ")";
+        }
+
+        private void UpdateExportTimeBadge()
+        {
+            if (_pnlExportTime == null || _lblExportTime == null || IsDisposed || _lblExportTime.IsDisposed)
+                return;
+
+            if (_isFetching)
+            {
+                _lblExportTime.Text = "● Đang xuất dữ liệu từ HIS...";
+                _pnlExportTime.BackColor = Color.FromArgb(240, 249, 255);
+                _exportTimeBorderColor = Color.FromArgb(125, 211, 252);
+                _lblExportTime.ForeColor = Color.FromArgb(3, 105, 161);
+                if (_exportTimeToolTip != null)
+                {
+                    string busyTip = "Đang tự động xuất báo cáo từ eHospital...";
+                    _exportTimeToolTip.SetToolTip(_pnlExportTime, busyTip);
+                    _exportTimeToolTip.SetToolTip(_lblExportTime, busyTip);
+                }
+                _pnlExportTime.Invalidate();
+                return;
+            }
+
+            DateTime? exportedAt = (_currentReport != null)
+                ? (_currentReport.ExportedAt ?? _currentReport.LoadedAt)
+                : (DateTime?)null;
+
+            DateTime now = DateTime.Now;
+            _lblExportTime.Text = FormatExportTimeLabel(exportedAt, now);
+
+            if (!exportedAt.HasValue)
+            {
+                _pnlExportTime.BackColor = Color.FromArgb(248, 250, 252);
+                _exportTimeBorderColor = Color.FromArgb(203, 213, 225);
+                _lblExportTime.ForeColor = Color.FromArgb(100, 116, 139);
+                if (_exportTimeAgeTimer != null) _exportTimeAgeTimer.Stop();
+                if (_exportTimeToolTip != null)
+                {
+                    string emptyTip = "Chưa có dữ liệu báo cáo. Bấm 'Lấy dữ liệu từ HIS' hoặc 'Mở file Excel...'.";
+                    _exportTimeToolTip.SetToolTip(_pnlExportTime, emptyTip);
+                    _exportTimeToolTip.SetToolTip(_lblExportTime, emptyTip);
+                }
+            }
+            else
+            {
+                TimeSpan age = now - exportedAt.Value;
+                if (exportedAt.Value.Date == now.Date && age.TotalMinutes < 60)
+                {
+                    _pnlExportTime.BackColor = Color.FromArgb(236, 253, 245);
+                    _exportTimeBorderColor = Color.FromArgb(110, 231, 183);
+                    _lblExportTime.ForeColor = Color.FromArgb(6, 95, 70);
+                }
+                else if (exportedAt.Value.Date == now.Date && age.TotalHours < 4)
+                {
+                    _pnlExportTime.BackColor = Color.FromArgb(240, 249, 255);
+                    _exportTimeBorderColor = Color.FromArgb(125, 211, 252);
+                    _lblExportTime.ForeColor = Color.FromArgb(3, 105, 161);
+                }
+                else
+                {
+                    _pnlExportTime.BackColor = Color.FromArgb(255, 251, 235);
+                    _exportTimeBorderColor = Color.FromArgb(252, 211, 77);
+                    _lblExportTime.ForeColor = Color.FromArgb(180, 83, 9);
+                }
+
+                if (_exportTimeAgeTimer != null && !_exportTimeAgeTimer.Enabled && !_shutdownDone)
+                    _exportTimeAgeTimer.Start();
+
+                if (_exportTimeToolTip != null)
+                {
+                    string fileName = _currentReport != null ? Path.GetFileName(_currentReport.SourceFilePath ?? "") : "";
+                    string range = (_currentReport != null && !string.IsNullOrEmpty(_currentReport.DateRangeSubtitle))
+                        ? ("\nKỳ báo cáo: " + _currentReport.DateRangeSubtitle)
+                        : "";
+                    string modeLine = (_currentReport != null && _currentReport.UsedHiddenFastExport)
+                        ? "\nChế độ: Xuất nhanh trên tab ẩn (không chuyển màn hình)"
+                        : "";
+                    string tip = "Thời gian xuất file: " + exportedAt.Value.ToString("HH:mm:ss dd/MM/yyyy") +
+                                 (string.IsNullOrEmpty(fileName) ? "" : ("\nTệp: " + fileName)) +
+                                 range +
+                                 modeLine;
+                    _exportTimeToolTip.SetToolTip(_pnlExportTime, tip);
+                    _exportTimeToolTip.SetToolTip(_lblExportTime, tip);
+                }
+            }
+
+            _pnlExportTime.Invalidate();
+        }
+
+        internal bool VerifyTopCardExportTimeLayoutForTest()
+        {
+            if (_pnlExportTime == null || _btnFetchHis == null || _btnOpenExcel == null || _chkFastHiddenExport == null)
+                return false;
+            if (_pnlExportTime.Left != _btnFetchHis.Left) return false;
+            if (_pnlExportTime.Top < _btnFetchHis.Bottom) return false;
+
+            Control card = _pnlExportTime.Parent;
+            if (card == null) return false;
+            int maxRight = card.ClientSize.Width - S(4);
+
+            Rectangle badge = _pnlExportTime.Bounds;
+            Control[] filters = new Control[]
+            {
+                _cboDoctor, _btnOnlyMe, _cboGroup, _cboUsType, _cboPatientType,
+                _cboShift, _txtSearchService, _chkShowFloating, _chkFastHiddenExport
+            };
+            for (int i = 0; i < filters.Length; i++)
+            {
+                if (filters[i] != null && badge.IntersectsWith(filters[i].Bounds))
+                    return false;
+            }
+
+            // Row 1 right cluster vs left controls
+            List<Control> row1 = new List<Control>();
+            foreach (Control c in card.Controls)
+            {
+                if (c != _pnlExportTime && c.Visible && c.Top < S(38))
+                    row1.Add(c);
+            }
+            for (int i = 0; i < row1.Count; i++)
+            {
+                if (row1[i].Right > maxRight) return false;
+                for (int j = i + 1; j < row1.Count; j++)
+                {
+                    if (row1[i].Bounds.IntersectsWith(row1[j].Bounds))
+                        return false;
+                }
+            }
+
+            Control[] row2 = new Control[] { _cboDoctor, _btnOnlyMe, _cboGroup, _cboUsType, _cboPatientType };
+            for (int i = 0; i < row2.Length; i++)
+            {
+                if (row2[i] == null) continue;
+                if (row2[i].Right > maxRight) return false;
+                for (int j = i + 1; j < row2.Length; j++)
+                {
+                    if (row2[j] != null && row2[i].Bounds.IntersectsWith(row2[j].Bounds))
+                        return false;
+                }
+            }
+
+            Control[] row3 = new Control[] { _cboShift, _txtSearchService, _chkShowFloating, _chkFastHiddenExport };
+            for (int i = 0; i < row3.Length; i++)
+            {
+                if (row3[i] == null) continue;
+                if (row3[i].Right > maxRight) return false;
+                for (int j = i + 1; j < row3.Length; j++)
+                {
+                    if (row3[j] != null && row3[i].Bounds.IntersectsWith(row3[j].Bounds))
+                        return false;
+                }
+            }
+            return true;
         }
 
         private void TryDetectLoggedInDoctorAndAutoLoad()
@@ -1283,6 +1545,7 @@ namespace HisStats
                 ShowDoctorListView();
                 PopulateFilterCombosFromReport();
                 ApplyFiltersAndRender();
+                UpdateExportTimeBadge();
             }
             catch (Exception ex)
             {
@@ -1311,12 +1574,15 @@ namespace HisStats
             _btnOpenExcel.Enabled = false;
             _btnCancelFetch.Visible = true;
             _lblStatus.Text = "Đang chuẩn bị lấy dữ liệu từ eHospital...";
+            UpdateExportTimeBadge();
             CancellationTokenSource localCts = new CancellationTokenSource();
             _fetchCts = localCts;
             CancellationToken ct = localCts.Token;
             IntPtr prefHwnd = _preferredHisHwnd;
             bool includeUnapproved = _config.IncludeUnapproved;
             bool autoReturn = _config.AutoReturnToPreviousTab;
+            bool enableHiddenFast = _config.EnableHiddenFastExport;
+            Func<int, bool> busyCheck = _isHotkeyBusyForPid;
             string exportFolder = _config.GetEffectiveExportFolder();
 
             Task.Run(delegate
@@ -1331,6 +1597,8 @@ namespace HisStats
                         toDate,
                         includeUnapproved,
                         autoReturn,
+                        enableHiddenFast,
+                        busyCheck,
                         exportFolder,
                         delegate(string msg)
                         {
@@ -1384,6 +1652,7 @@ namespace HisStats
                         PopulateFilterCombosFromReport();
                         ApplyFiltersAndRender();
                     }
+                    UpdateExportTimeBadge();
                 });
             });
         }
@@ -3103,6 +3372,7 @@ namespace HisStats
                     {
                         _config.LastExcelPath = "";
                         _config.Save();
+                        UpdateExportTimeBadge();
                     }
                 }
             }

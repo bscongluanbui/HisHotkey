@@ -13,6 +13,7 @@ namespace HisStats
         public bool ShowFloatingButton { get; set; }
         public bool IncludeUnapproved { get; set; }
         public bool AutoReturnToPreviousTab { get; set; }
+        public bool EnableHiddenFastExport { get; set; }
         public bool RunAtStartup { get; set; }
         public bool StartMinimizedToTray { get; set; }
         public string LastExcelPath { get; set; }
@@ -28,6 +29,7 @@ namespace HisStats
             ShowFloatingButton = true;
             IncludeUnapproved = false;
             AutoReturnToPreviousTab = true;
+            EnableHiddenFastExport = true;
             RunAtStartup = false;
             StartMinimizedToTray = false;
             LastExcelPath = "";
@@ -90,19 +92,34 @@ namespace HisStats
                 if (File.Exists(path))
                 {
                     string json = File.ReadAllText(path, Encoding.UTF8);
-                    JavaScriptSerializer ser = new JavaScriptSerializer();
-                    StatsConfig cfg = ser.Deserialize<StatsConfig>(json);
-                    if (cfg != null)
-                    {
-                        cfg.ClampValues();
-                        return cfg;
-                    }
+                    return Deserialize(json);
                 }
             }
             catch
             {
             }
             return new StatsConfig();
+        }
+
+        public static StatsConfig Deserialize(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+                return new StatsConfig();
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            StatsConfig cfg = ser.Deserialize<StatsConfig>(json);
+            if (cfg == null)
+                return new StatsConfig();
+            if (json.IndexOf("\"EnableHiddenFastExport\"", StringComparison.OrdinalIgnoreCase) < 0)
+                cfg.EnableHiddenFastExport = true;
+            cfg.ClampValues();
+            return cfg;
+        }
+
+        public string Serialize()
+        {
+            ClampValues();
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            return FormatJson(ser.Serialize(this));
         }
 
         public void Save()

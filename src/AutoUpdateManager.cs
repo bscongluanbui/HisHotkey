@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Net.Cache;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -646,15 +647,95 @@ namespace HisHotkey
             });
         }
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct RTL_OSVERSIONINFOEX
+        {
+            public int dwOSVersionInfoSize;
+            public uint dwMajorVersion;
+            public uint dwMinorVersion;
+            public uint dwBuildNumber;
+            public uint dwPlatformId;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string szCSDVersion;
+            public ushort wServicePackMajor;
+            public ushort wServicePackMinor;
+            public ushort wSuiteMask;
+            public byte wProductType;
+            public byte wReserved;
+        }
+
+        [DllImport("ntdll.dll", CharSet = CharSet.Unicode)]
+        private static extern int RtlGetVersion(ref RTL_OSVERSIONINFOEX versionInfo);
+
+        private static int _tlsRetrySeq = 0;
+
+        public static Version GetRealWindowsVersion()
+        {
+            try
+            {
+                RTL_OSVERSIONINFOEX info = new RTL_OSVERSIONINFOEX();
+                info.dwOSVersionInfoSize = Marshal.SizeOf(typeof(RTL_OSVERSIONINFOEX));
+                if (RtlGetVersion(ref info) == 0 && info.dwMajorVersion > 0)
+                {
+                    return new Version(
+                        unchecked((int)info.dwMajorVersion),
+                        unchecked((int)info.dwMinorVersion),
+                        unchecked((int)info.dwBuildNumber));
+                }
+            }
+            catch { }
+            try
+            {
+                return Environment.OSVersion.Version;
+            }
+            catch
+            {
+                return new Version(6, 1, 7601);
+            }
+        }
+
+        public static SecurityProtocolType ComputeTargetSecurityProtocol(Version osVersion, SecurityProtocolType current)
+        {
+            const SecurityProtocolType Tls12Protocol = (SecurityProtocolType)3072;
+            // On Windows 7/8/8.1 (major < 10), SystemDefault or TLS 1.3 breaks Schannel handshakes;
+            // force explicit TLS 1.2 only.
+            if (osVersion != null && osVersion.Major < 10)
+            {
+                return Tls12Protocol;
+            }
+            if (current == SecurityProtocolType.SystemDefault)
+            {
+                return SecurityProtocolType.SystemDefault;
+            }
+            return current | Tls12Protocol;
+        }
+
+        public static bool IsTlsChannelError(WebException wex)
+        {
+            if (wex == null) return false;
+            if (wex.Status == WebExceptionStatus.SecureChannelFailure)
+                return true;
+            string msg = wex.Message ?? "";
+            return msg.IndexOf("SSL/TLS", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   msg.IndexOf("secure channel", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         public static void EnsureTlsConfigured()
         {
             try
             {
-                SecurityProtocolType cur = ServicePointManager.SecurityProtocol;
-                if (cur != SecurityProtocolType.SystemDefault && (((int)cur & 3072) == 0))
-                {
-                    ServicePointManager.SecurityProtocol = cur | (SecurityProtocolType)3072; // TLS 1.2
-                }
+                ServicePointManager.Expect100Continue = false;
+                if (ServicePointManager.DefaultConnectionLimit < 8)
+                    ServicePointManager.DefaultConnectionLimit = 8;
+            }
+            catch { }
+            try
+            {
+                SecurityProtocolType target = ComputeTargetSecurityProtocol(
+                    GetRealWindowsVersion(),
+                    ServicePointManager.SecurityProtocol);
+                if (ServicePointManager.SecurityProtocol != target)
+                    ServicePointManager.SecurityProtocol = target;
             }
             catch { }
         }
@@ -702,6 +783,7 @@ namespace HisHotkey
             bool isHttp404 = false;
             bool isDnsFailure = false;
             bool isTimeout = false;
+            bool isTlsError = false;
 
             try
             {
@@ -715,6 +797,8 @@ namespace HisHotkey
                     isDnsFailure = true;
                 if (wex.Status == WebExceptionStatus.Timeout)
                     isTimeout = true;
+                if (IsTlsChannelError(wex))
+                    isTlsError = true;
                 try
                 {
                     using (HttpWebResponse httpResp = wex.Response as HttpWebResponse)
@@ -746,6 +830,8 @@ namespace HisHotkey
                     {
                         if (wexRetry.Status == WebExceptionStatus.NameResolutionFailure)
                             isDnsFailure = true;
+                        if (IsTlsChannelError(wexRetry))
+                            isTlsError = true;
                         try
                         {
                             using (HttpWebResponse httpRetry = wexRetry.Response as HttpWebResponse)
@@ -770,6 +856,13 @@ namespace HisHotkey
                     string apiJson = DownloadStringWithTimeout(AppConfig.DefaultGithubReleasesApiUrl, timeoutMs, false);
                     manifest = ParseGithubReleaseJson(apiJson);
                 }
+                catch (WebException wexApi)
+                {
+                    if (IsTlsChannelError(wexApi))
+                        isTlsError = true;
+                    try { if (wexApi.Response != null) wexApi.Response.Close(); } catch { }
+                    if (string.IsNullOrEmpty(fetchErr)) fetchErr = wexApi.Message;
+                }
                 catch (Exception exApi)
                 {
                     if (string.IsNullOrEmpty(fetchErr)) fetchErr = exApi.Message;
@@ -783,6 +876,8 @@ namespace HisHotkey
                     string msg;
                     if (isTimeout)
                         msg = "Không kết nối được server cập nhật (quá thời gian chờ — vui lòng thử lại sau ít giây)";
+                    else if (isTlsError)
+                        msg = "Lỗi SSL/TLS khi kết nối GitHub — nếu đang dùng Windows 7, vui lòng đảm bảo đã cài bản vá KB3140245 để hỗ trợ TLS 1.2.";
                     else if (string.IsNullOrEmpty(fetchErr))
                         msg = "Không đọc được thông tin phiên bản từ server.";
                     else
@@ -985,6 +1080,23 @@ namespace HisHotkey
 
         private static string DownloadStringWithTimeout(string url, int timeoutMs, bool bypassProxy)
         {
+            try
+            {
+                return DownloadStringOnce(url, timeoutMs, bypassProxy, null);
+            }
+            catch (WebException wex)
+            {
+                if (!IsTlsChannelError(wex))
+                    throw;
+                try { if (wex.Response != null) wex.Response.Close(); } catch { }
+                try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+                string grp = "HisUpdater_Tls12_" + Interlocked.Increment(ref _tlsRetrySeq);
+                return DownloadStringOnce(url, timeoutMs, bypassProxy, grp);
+            }
+        }
+
+        private static string DownloadStringOnce(string url, int timeoutMs, bool bypassProxy, string connectionGroupName)
+        {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
             req.Timeout = timeoutMs;
@@ -994,6 +1106,11 @@ namespace HisHotkey
             req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             if (bypassProxy)
                 req.Proxy = null;
+            if (!string.IsNullOrEmpty(connectionGroupName))
+            {
+                req.ConnectionGroupName = connectionGroupName;
+                req.KeepAlive = false;
+            }
             req.UserAgent = "HisHotkey/" + CurrentVersionString;
             req.Accept = "application/json, text/plain, */*";
 
@@ -1007,12 +1124,35 @@ namespace HisHotkey
 
         private static void DownloadFileWithTimeout(string url, string destinationPath, int timeoutMs, Func<bool> isCancelled)
         {
+            try
+            {
+                DownloadFileOnce(url, destinationPath, timeoutMs, isCancelled, null);
+            }
+            catch (WebException wex)
+            {
+                if (!IsTlsChannelError(wex))
+                    throw;
+                try { if (wex.Response != null) wex.Response.Close(); } catch { }
+                try { if (File.Exists(destinationPath)) File.Delete(destinationPath); } catch { }
+                try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+                string grp = "HisUpdater_Tls12_" + Interlocked.Increment(ref _tlsRetrySeq);
+                DownloadFileOnce(url, destinationPath, timeoutMs, isCancelled, grp);
+            }
+        }
+
+        private static void DownloadFileOnce(string url, string destinationPath, int timeoutMs, Func<bool> isCancelled, string connectionGroupName)
+        {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
             req.Timeout = timeoutMs;
             req.ReadWriteTimeout = timeoutMs;
             req.AllowAutoRedirect = true;
             req.CachePolicy = new HttpRequestCachePolicy(HttpRequestCacheLevel.NoCacheNoStore);
+            if (!string.IsNullOrEmpty(connectionGroupName))
+            {
+                req.ConnectionGroupName = connectionGroupName;
+                req.KeepAlive = false;
+            }
             req.UserAgent = "HisHotkey/" + CurrentVersionString;
 
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())

@@ -1189,6 +1189,52 @@ namespace HisQuickHistory
             return ActivateHisTabExact(tabNavHwnd, exactTabName, allowSubstringFallback, true);
         }
 
+        public static bool ComputeAccClientOffset(int rootAccX, int rootAccY, int hitAccX, int hitAccY, float coordScale, out int clientX, out int clientY)
+        {
+            float sc = (coordScale >= 0.5f && coordScale <= 4.0f) ? coordScale : 1f;
+            clientX = (int)Math.Round((hitAccX - rootAccX) * sc);
+            clientY = (int)Math.Round((hitAccY - rootAccY) * sc);
+            return clientX >= 0 && clientY >= 0;
+        }
+
+        public static bool AccScreenPointToClient(IntPtr hwnd, IAccessible rootAcc, int accX, int accY, out int clientX, out int clientY)
+        {
+            clientX = 0;
+            clientY = 0;
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+                return false;
+
+            float coordScale = GetTargetWindowCoordinateScale(hwnd);
+            if (coordScale < 0.5f || coordScale > 4.0f) coordScale = 1f;
+
+            if (rootAcc != null)
+            {
+                try
+                {
+                    int rx = 0, ry = 0, rw = 0, rh = 0;
+                    rootAcc.accLocation(out rx, out ry, out rw, out rh, 0);
+                    if (rw > 0 && rh > 0)
+                    {
+                        return ComputeAccClientOffset(rx, ry, accX, accY, coordScale, out clientX, out clientY);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            POINT pt = new POINT
+            {
+                X = (int)Math.Round(accX * coordScale),
+                Y = (int)Math.Round(accY * coordScale)
+            };
+            if (!ScreenToClient(hwnd, ref pt))
+                return false;
+            clientX = pt.X;
+            clientY = pt.Y;
+            return true;
+        }
+
         public static bool ActivateHisTabExact(IntPtr tabNavHwnd, string exactTabName, bool allowSubstringFallback, bool allowPhysicalMouseFallback)
         {
             if (tabNavHwnd == IntPtr.Zero || !IsWindow(tabNavHwnd) || string.IsNullOrEmpty(exactTabName))
@@ -1238,10 +1284,10 @@ namespace HisQuickHistory
             {
                 int sx = target.Rect.Left + target.Rect.Width / 2;
                 int sy = target.Rect.Top + target.Rect.Height / 2;
-                POINT pt = new POINT { X = sx, Y = sy };
-                if (ScreenToClient(tabNavHwnd, ref pt))
+                int cx, cy;
+                if (AccScreenPointToClient(tabNavHwnd, null, sx, sy, out cx, out cy))
                 {
-                    PostClientClick(tabNavHwnd, pt.X, pt.Y);
+                    PostClientClick(tabNavHwnd, cx, cy);
                     Thread.Sleep(160);
                     return true;
                 }
@@ -1249,11 +1295,13 @@ namespace HisQuickHistory
 
             if (allowPhysicalMouseFallback && target.Rect.Width > 0 && target.Rect.Height > 0)
             {
-                int sx = target.Rect.Left + target.Rect.Width / 2;
-                int sy = target.Rect.Top + target.Rect.Height / 2;
+                float coordScale = GetTargetWindowCoordinateScale(tabNavHwnd);
+                if (coordScale < 0.5f || coordScale > 4.0f) coordScale = 1f;
+                int px = (int)Math.Round((target.Rect.Left + target.Rect.Width / 2) * coordScale);
+                int py = (int)Math.Round((target.Rect.Top + target.Rect.Height / 2) * coordScale);
                 POINT oldPt;
                 GetCursorPos(out oldPt);
-                SetCursorPos(sx, sy);
+                SetCursorPos(px, py);
                 Thread.Sleep(15);
                 mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
                 Thread.Sleep(20);

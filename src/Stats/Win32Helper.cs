@@ -115,7 +115,9 @@ namespace HisStats
         public const uint SMTO_ABORTIFHUNG = 0x0002;
         public const int GWL_EXSTYLE = -20;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
+        public const int WS_EX_LAYERED = 0x00080000;
         public const int WS_EX_NOACTIVATE = 0x08000000;
+        public const uint LWA_ALPHA = 0x00000002;
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
         public const uint SWP_NOZORDER = 0x0004;
@@ -176,6 +178,35 @@ namespace HisStats
 
         [DllImport("user32.dll")]
         public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLong", SetLastError = true)]
+        private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr", SetLastError = true)]
+        private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLong", SetLastError = true)]
+        private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr", SetLastError = true)]
+        private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        public static IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex)
+        {
+            if (IntPtr.Size == 8)
+                return GetWindowLongPtr64(hWnd, nIndex);
+            return new IntPtr(GetWindowLong32(hWnd, nIndex));
+        }
+
+        public static IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong)
+        {
+            if (IntPtr.Size == 8)
+                return SetWindowLongPtr64(hWnd, nIndex, dwNewLong);
+            return new IntPtr(SetWindowLong32(hWnd, nIndex, dwNewLong.ToInt32()));
+        }
 
         [DllImport("user32.dll")]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -1117,7 +1148,7 @@ namespace HisStats
             return MatchesDateDay(readBack, date);
         }
 
-        private static bool MatchesDateDay(string text, DateTime expected)
+        public static bool MatchesDateDay(string text, DateTime expected)
         {
             if (string.IsNullOrEmpty(text)) return false;
             string[] formats = new string[] {
@@ -1210,6 +1241,56 @@ namespace HisStats
             Thread.Sleep(35);
             string readBack = GetWindowTextFast(editHwnd) ?? "";
             return string.Equals(readBack.Trim(), value.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool ComputeAccClientOffset(int rootAccX, int rootAccY, int hitAccX, int hitAccY, float coordScale, out int clientX, out int clientY)
+        {
+            float sc = (coordScale >= 0.5f && coordScale <= 4.0f) ? coordScale : 1f;
+            clientX = (int)Math.Round((hitAccX - rootAccX) * sc);
+            clientY = (int)Math.Round((hitAccY - rootAccY) * sc);
+            return clientX >= 0 && clientY >= 0;
+        }
+
+        public static bool AccScreenPointToClient(IntPtr hwnd, IAccessible rootAcc, int accX, int accY, out int clientX, out int clientY)
+        {
+            clientX = 0;
+            clientY = 0;
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+                return false;
+
+            // PMv2 -> DPI-unaware target: PostMessage(WM_LBUTTONDOWN) lParam must be in caller (PMv2 physical)
+            // client coordinates because Windows divides lParam by coordScale on delivery.
+            float coordScale = HisQuickHistory.Win32Helper.GetTargetWindowCoordinateScale(hwnd);
+            if (coordScale < 0.5f || coordScale > 4.0f) coordScale = 1f;
+
+            // Preferred path: root IAccessible accLocation shares the exact same 96-DPI logical space as hit node
+            if (rootAcc != null)
+            {
+                try
+                {
+                    int rx = 0, ry = 0, rw = 0, rh = 0;
+                    rootAcc.accLocation(out rx, out ry, out rw, out rh, 0);
+                    if (rw > 0 && rh > 0)
+                    {
+                        return ComputeAccClientOffset(rx, ry, accX, accY, coordScale, out clientX, out clientY);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            // Fallback when rootAcc is unavailable (e.g., cached HisTabItem.Rect from accLocation)
+            POINT pt = new POINT
+            {
+                X = (int)Math.Round(accX * coordScale),
+                Y = (int)Math.Round(accY * coordScale)
+            };
+            if (!ScreenToClient(hwnd, ref pt))
+                return false;
+            clientX = pt.X;
+            clientY = pt.Y;
+            return true;
         }
 
         public static List<HisTabItem> GetHisTabs(IntPtr tabNavHwnd)
@@ -1323,10 +1404,10 @@ namespace HisStats
             {
                 int sx = target.Rect.Left + target.Rect.Width / 2;
                 int sy = target.Rect.Top + target.Rect.Height / 2;
-                POINT pt = new POINT { X = sx, Y = sy };
-                if (ScreenToClient(tabNavHwnd, ref pt))
+                int cx, cy;
+                if (AccScreenPointToClient(tabNavHwnd, null, sx, sy, out cx, out cy))
                 {
-                    IntPtr lp = MakeLParam(pt.X, pt.Y);
+                    IntPtr lp = MakeLParam(cx, cy);
                     PostMessage(tabNavHwnd, WM_LBUTTONDOWN, (IntPtr)1, lp);
                     Thread.Sleep(30);
                     PostMessage(tabNavHwnd, WM_LBUTTONUP, IntPtr.Zero, lp);
@@ -1367,7 +1448,11 @@ namespace HisStats
 
             if (target.Rect.Width > 0 && target.Rect.Height > 0)
             {
-                PhysicalClickScreenPoint(target.Rect.Left + target.Rect.Width / 2, target.Rect.Top + target.Rect.Height / 2);
+                float coordScale = HisQuickHistory.Win32Helper.GetTargetWindowCoordinateScale(tabNavHwnd);
+                if (coordScale < 0.5f || coordScale > 4.0f) coordScale = 1f;
+                int px = (int)Math.Round((target.Rect.Left + target.Rect.Width / 2) * coordScale);
+                int py = (int)Math.Round((target.Rect.Top + target.Rect.Height / 2) * coordScale);
+                PhysicalClickScreenPoint(px, py);
                 Thread.Sleep(180);
                 return true;
             }
@@ -1395,10 +1480,10 @@ namespace HisStats
             {
                 int sx = target.Rect.Left + target.Rect.Width / 2;
                 int sy = target.Rect.Top + target.Rect.Height / 2;
-                POINT pt = new POINT { X = sx, Y = sy };
-                if (ScreenToClient(tabNavHwnd, ref pt))
+                int cx, cy;
+                if (AccScreenPointToClient(tabNavHwnd, null, sx, sy, out cx, out cy))
                 {
-                    IntPtr lp = MakeLParam(pt.X, pt.Y);
+                    IntPtr lp = MakeLParam(cx, cy);
                     PostMessage(tabNavHwnd, WM_LBUTTONDOWN, (IntPtr)1, lp);
                     Thread.Sleep(30);
                     PostMessage(tabNavHwnd, WM_LBUTTONUP, IntPtr.Zero, lp);
@@ -1439,7 +1524,11 @@ namespace HisStats
 
             if (target.Rect.Width > 0 && target.Rect.Height > 0)
             {
-                PhysicalClickScreenPoint(target.Rect.Left + target.Rect.Width / 2, target.Rect.Top + target.Rect.Height / 2);
+                float coordScale = HisQuickHistory.Win32Helper.GetTargetWindowCoordinateScale(tabNavHwnd);
+                if (coordScale < 0.5f || coordScale > 4.0f) coordScale = 1f;
+                int px = (int)Math.Round((target.Rect.Left + target.Rect.Width / 2) * coordScale);
+                int py = (int)Math.Round((target.Rect.Top + target.Rect.Height / 2) * coordScale);
+                PhysicalClickScreenPoint(px, py);
                 Thread.Sleep(180);
                 return true;
             }
@@ -1677,10 +1766,10 @@ namespace HisStats
                     try { item.accLocation(out x, out y, out w, out h, 0); } catch { }
                     if (w > 0 && h > 0 && IsWindowVisible(toolStripHwnd))
                     {
-                        POINT pt = new POINT { X = x + w / 2, Y = y + h / 2 };
-                        if (ScreenToClient(toolStripHwnd, ref pt))
+                        int cx, cy;
+                        if (AccScreenPointToClient(toolStripHwnd, root, x + w / 2, y + h / 2, out cx, out cy))
                         {
-                            IntPtr lp = MakeLParam(pt.X, pt.Y);
+                            IntPtr lp = MakeLParam(cx, cy);
                             PostMessage(toolStripHwnd, WM_LBUTTONDOWN, (IntPtr)1, lp);
                             Thread.Sleep(25);
                             PostMessage(toolStripHwnd, WM_LBUTTONUP, IntPtr.Zero, lp);
@@ -1742,6 +1831,72 @@ namespace HisStats
         public static void NotifyExistingInstanceToShow()
         {
             PostMessage(HWND_BROADCAST, WM_SHOW_EXISTING_INSTANCE, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    public sealed class ScopedSaveDialogCloak : IDisposable
+    {
+        private readonly IntPtr _hwnd;
+        private readonly IntPtr _origExStyle;
+        private readonly bool _hadLayered;
+        private readonly bool _cloaked;
+        private bool _disposed;
+
+        public bool IsCloaked { get { return _cloaked && !_disposed; } }
+
+        public ScopedSaveDialogCloak(IntPtr dialogHwnd, bool enabled)
+        {
+            _hwnd = dialogHwnd;
+            _origExStyle = IntPtr.Zero;
+            _hadLayered = false;
+            _cloaked = false;
+            _disposed = false;
+
+            if (!enabled || dialogHwnd == IntPtr.Zero || !Win32Helper.IsWindow(dialogHwnd))
+                return;
+
+            try
+            {
+                _origExStyle = Win32Helper.GetWindowLongPtr(dialogHwnd, Win32Helper.GWL_EXSTYLE);
+                long origVal = _origExStyle.ToInt64();
+                _hadLayered = ((origVal & Win32Helper.WS_EX_LAYERED) != 0);
+                if (!_hadLayered)
+                {
+                    Win32Helper.SetWindowLongPtr(dialogHwnd, Win32Helper.GWL_EXSTYLE, new IntPtr(origVal | Win32Helper.WS_EX_LAYERED));
+                }
+                if (Win32Helper.SetLayeredWindowAttributes(dialogHwnd, 0, 0, Win32Helper.LWA_ALPHA))
+                {
+                    _cloaked = true;
+                }
+                else if (!_hadLayered && Win32Helper.IsWindow(dialogHwnd))
+                {
+                    Win32Helper.SetWindowLongPtr(dialogHwnd, Win32Helper.GWL_EXSTYLE, _origExStyle);
+                }
+            }
+            catch
+            {
+                _cloaked = false;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (!_cloaked || _disposed) return;
+            _disposed = true;
+            try
+            {
+                if (_hwnd != IntPtr.Zero && Win32Helper.IsWindow(_hwnd))
+                {
+                    Win32Helper.SetLayeredWindowAttributes(_hwnd, 0, 255, Win32Helper.LWA_ALPHA);
+                    if (!_hadLayered)
+                    {
+                        Win32Helper.SetWindowLongPtr(_hwnd, Win32Helper.GWL_EXSTYLE, _origExStyle);
+                    }
+                }
+            }
+            catch
+            {
+            }
         }
     }
 }

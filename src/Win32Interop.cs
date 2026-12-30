@@ -197,6 +197,12 @@ namespace HisHotkey
         public static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+        [DllImport("user32.dll")]
         public static extern IntPtr SetFocus(IntPtr hWnd);
 
         [DllImport("user32.dll")]
@@ -577,15 +583,21 @@ namespace HisHotkey
         public static string GetWindowTextFast(IntPtr hWnd)
         {
             bool timedOut;
-            return GetWindowTextFast(hWnd, out timedOut);
+            return GetWindowTextWithTimeout(hWnd, 40, out timedOut);
         }
 
         private static string GetWindowTextFast(IntPtr hWnd, out bool timedOut)
         {
+            return GetWindowTextWithTimeout(hWnd, 40, out timedOut);
+        }
+
+        public static string GetWindowTextWithTimeout(IntPtr hWnd, uint timeoutMs, out bool timedOut)
+        {
             timedOut = false;
             if (hWnd == IntPtr.Zero) return "";
+            uint tm = timeoutMs < 20u ? 20u : timeoutMs;
             IntPtr lenPtr;
-            IntPtr ok = SendMessageTimeout(hWnd, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 40, out lenPtr);
+            IntPtr ok = SendMessageTimeout(hWnd, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, tm, out lenPtr);
             if (ok == IntPtr.Zero)
             {
                 timedOut = true;
@@ -595,13 +607,66 @@ namespace HisHotkey
             if (len <= 0) return "";
             if (len > 4096) len = 4096;
             StringBuilder sb = new StringBuilder(len + 2);
-            IntPtr ok2 = SendMessageTimeout(hWnd, WM_GETTEXT, (IntPtr)(len + 2), sb, SMTO_ABORTIFHUNG, 40, out lenPtr);
+            IntPtr ok2 = SendMessageTimeout(hWnd, WM_GETTEXT, (IntPtr)(len + 2), sb, SMTO_ABORTIFHUNG, tm, out lenPtr);
             if (ok2 == IntPtr.Zero)
             {
                 timedOut = true;
                 return "";
             }
             return sb.ToString();
+        }
+
+        public static void BringDialogToFrontPriority(IntPtr dialogHwnd)
+        {
+            if (dialogHwnd == IntPtr.Zero || !IsWindow(dialogHwnd))
+                return;
+            try
+            {
+                AllowSetForegroundWindow(-1);
+                SetWindowPos(
+                    dialogHwnd,
+                    HisQuickHistory.Win32Helper.HWND_TOPMOST,
+                    0, 0, 0, 0,
+                    HisQuickHistory.Win32Helper.SWP_NOMOVE | SWP_NOSIZE | HisQuickHistory.Win32Helper.SWP_SHOWWINDOW);
+
+                IntPtr fg = GetForegroundWindow();
+                uint fgPid;
+                uint fgThread = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+                uint curThread = GetCurrentThreadId();
+
+                bool canAttach = false;
+                if (fg != IntPtr.Zero && IsWindow(fg) && fgThread != 0 && fgThread != curThread && IsWindowResponsive(fg, 100))
+                {
+                    IntPtr fgFocus;
+                    bool fgInMenu;
+                    if (!GetWindowGuiFocusAndMenuState(fg, out fgFocus, out fgInMenu) || !fgInMenu)
+                        canAttach = true;
+                }
+
+                if (canAttach)
+                {
+                    bool attached = false;
+                    try
+                    {
+                        attached = AttachThreadInput(curThread, fgThread, true);
+                        SetForegroundWindow(dialogHwnd);
+                        BringWindowToTop(dialogHwnd);
+                    }
+                    finally
+                    {
+                        if (attached)
+                            AttachThreadInput(curThread, fgThread, false);
+                    }
+                }
+                else
+                {
+                    SetForegroundWindow(dialogHwnd);
+                    BringWindowToTop(dialogHwnd);
+                }
+            }
+            catch
+            {
+            }
         }
 
         public static List<IntPtr> GetTopLevelWindowsForPid(int pid)
@@ -1394,7 +1459,7 @@ namespace HisHotkey
 
         public static void ShowTopMostError(string title, string message)
         {
-            MessageBox(IntPtr.Zero, message, title, MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+            ModernAlertDialog.ShowPriorityModal(title, message, ModernAlertKind.Error);
         }
 
         public static void ShowTopMostInfo(string title, string message)

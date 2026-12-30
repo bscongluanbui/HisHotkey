@@ -2252,9 +2252,9 @@ namespace HisQuickHistory
                 {
                     int x = 0, y = 0, w = 0, h = 0;
                     cell8.accLocation(out x, out y, out w, out h, 0);
-                    Win32Helper.POINT pt = new Win32Helper.POINT { X = x + w / 2, Y = y + h / 2 };
-                    if (Win32Helper.ScreenToClient(lstCdhaHwnd, ref pt))
-                        Win32Helper.PostClientClick(lstCdhaHwnd, pt.X, pt.Y);
+                    int cx, cy;
+                    if (Win32Helper.AccScreenPointToClient(lstCdhaHwnd, (IAccessible)obj, x + w / 2, y + h / 2, out cx, out cy))
+                        Win32Helper.PostClientClick(lstCdhaHwnd, cx, cy);
                 }
             }
             catch

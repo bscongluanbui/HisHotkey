@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
@@ -105,8 +106,16 @@ namespace HisHotkey
 
         public event Action<string> LogMessage;
         public event Action<string, string> ErrorAlert;
+        public event Action<string, string> WarningAlert;
         public event Action<List<string>> DevicesDiscovered;
         public event Action<int> ConnectedWindowCountChanged;
+
+        public enum ApprovalVerificationStatus
+        {
+            Approved = 0,
+            NotApproved = 1,
+            BusyOrTimeout = 2
+        }
 
         private int _lastWindowCount = -1;
         private int _pollInProgress = 0;
@@ -127,6 +136,37 @@ namespace HisHotkey
             Log("LỖI [" + title + "]: " + detail);
             Action<string, string> handler = ErrorAlert;
             if (handler != null) handler(title, detail);
+        }
+
+        private void AlertWarning(string title, string detail)
+        {
+            Log("CẢNH BÁO [" + title + "]: " + detail);
+            Action<string, string> handler = WarningAlert;
+            if (handler != null)
+            {
+                handler(title, detail);
+            }
+            else
+            {
+                Action<string, string> errHandler = ErrorAlert;
+                if (errHandler != null) errHandler(title, detail);
+            }
+        }
+
+        private void ReportApprovalGateBlocked(ApprovalVerificationStatus status, string contextLabel)
+        {
+            if (status == ApprovalVerificationStatus.NotApproved)
+            {
+                AlertError(
+                    "Chưa duyệt ca bệnh (Dừng ký số)",
+                    "Ca bệnh hiện vẫn ở trạng thái CHƯA DUYỆT ('Duyệt') trên màn hình chính eHospital — đã tự động chặn ký số để tránh ký phiếu chưa duyệt.");
+            }
+            else
+            {
+                AlertWarning(
+                    "eHospital đang phản hồi chậm (Tạm dừng ký số)",
+                    "eHospital đang bận tải dữ liệu hoặc mạng chậm nên chưa xác minh kịp trạng thái 'Bỏ duyệt' sau ~2,6 giây (" + contextLabel + ").\n\nNếu bạn đã duyệt rồi, vui lòng đợi 1–2 giây cho màn hình ổn định rồi bấm phím tắt lại.");
+            }
         }
 
         public bool IsWorkflowRunningForPid(int pid)
@@ -200,9 +240,18 @@ namespace HisHotkey
                 IntPtr mainBtnKhoa;
                 IntPtr mainLblKhoa;
                 bool foundMain = FindMainHisApprovalHandles(pid, rootHwnd, out mainHis, out mainBtnKhoa, out mainLblKhoa);
-                if (!foundMain || !VerifyMainWindowStrictlyApproved(mainHis, pid, mainBtnKhoa, mainLblKhoa))
+                if (!foundMain)
                 {
-                    AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Không xác minh được ca bệnh đã duyệt ('Bỏ duyệt') trên màn hình chính eHospital. Vui lòng duyệt ca bệnh trước khi ký số.");
+                    if (HasActiveLoadingWindow(pid, rootHwnd) || !Win32Interop.IsWindowResponsive(rootHwnd, 150))
+                        AlertWarning("eHospital đang phản hồi chậm (Tạm dừng ký số)", "Mạng chậm hoặc eHospital đang bận tải phiếu nên chưa đọc được nút 'Bỏ duyệt' trên màn hình chính.\n\nNếu bạn đã duyệt rồi, vui lòng đợi 1–2 giây rồi bấm phím tắt lại.");
+                    else
+                        AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Không xác minh được ca bệnh đã duyệt ('Bỏ duyệt') trên màn hình chính eHospital. Vui lòng duyệt ca bệnh trước khi ký số.");
+                    return;
+                }
+                ApprovalVerificationStatus popupCheck = CheckMainWindowApprovalWithLagTolerance(mainHis, pid, mainBtnKhoa, mainLblKhoa, 2600);
+                if (popupCheck != ApprovalVerificationStatus.Approved)
+                {
+                    ReportApprovalGateBlocked(popupCheck, "mở từ Xem phiếu");
                     return;
                 }
                 Log("Đang ở sẵn cửa sổ Xem phiếu (đã xác nhận Duyệt) → Tiến hành " + modeLabel + ".");
@@ -247,9 +296,18 @@ namespace HisHotkey
                     IntPtr mainBtnForPopup;
                     IntPtr mainLblForPopup;
                     bool foundMainForPopup = FindMainHisApprovalHandles(pid, popupCandidate, out mainHisForPopup, out mainBtnForPopup, out mainLblForPopup);
-                    if (!foundMainForPopup || !VerifyMainWindowStrictlyApproved(mainHisForPopup, pid, mainBtnForPopup, mainLblForPopup))
+                    if (!foundMainForPopup)
                     {
-                        AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Không xác minh được ca bệnh đã duyệt ('Bỏ duyệt') trên màn hình chính eHospital. Vui lòng duyệt ca bệnh trước khi ký số.");
+                        if (HasActiveLoadingWindow(pid, popupCandidate) || !Win32Interop.IsWindowResponsive(popupCandidate, 150))
+                            AlertWarning("eHospital đang phản hồi chậm (Tạm dừng ký số)", "Mạng chậm hoặc eHospital đang bận tải phiếu nên chưa đọc được nút 'Bỏ duyệt' trên màn hình chính.\n\nNếu bạn đã duyệt rồi, vui lòng đợi 1–2 giây rồi bấm phím tắt lại.");
+                        else
+                            AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Không xác minh được ca bệnh đã duyệt ('Bỏ duyệt') trên màn hình chính eHospital. Vui lòng duyệt ca bệnh trước khi ký số.");
+                        return;
+                    }
+                    ApprovalVerificationStatus popupCandCheck = CheckMainWindowApprovalWithLagTolerance(mainHisForPopup, pid, mainBtnForPopup, mainLblForPopup, 2600);
+                    if (popupCandCheck != ApprovalVerificationStatus.Approved)
+                    {
+                        ReportApprovalGateBlocked(popupCandCheck, "Xem phiếu đang mở");
                         return;
                     }
                     Log("Phát hiện cửa sổ Xem phiếu đang mở (đã xác nhận Duyệt) → Tiến hành " + modeLabel + ".");
@@ -282,7 +340,18 @@ namespace HisHotkey
             HisControlInfo execDateEntry = FindChildDateEntryByParentName(initialControls, "datNgayTHien");
             HisControlInfo reqDateEntry = FindChildDateEntryByParentName(initialControls, "datNgayYeuCau");
 
-            bool alreadyApproved = IsAlreadyApproved(btnKhoa, btnXem, lblNguoiKhoa);
+            ApprovalVerificationStatus initialSt = CheckMainWindowApprovalWithLagTolerance(
+                rootHwnd,
+                pid,
+                btnKhoa.Hwnd,
+                lblNguoiKhoa != null ? lblNguoiKhoa.Hwnd : IntPtr.Zero,
+                1500);
+            if (initialSt == ApprovalVerificationStatus.BusyOrTimeout)
+            {
+                ReportApprovalGateBlocked(initialSt, "kiểm tra trạng thái ban đầu");
+                return;
+            }
+            bool alreadyApproved = (initialSt == ApprovalVerificationStatus.Approved);
             if (alreadyApproved)
             {
                 Log("Ca này Đã duyệt sẵn → Tiếp tục bấm Xem phiếu.");
@@ -378,9 +447,20 @@ namespace HisHotkey
                 }
 
                 // Re-check in case HIS auto-approved right after Save (duyetSauKhiLuu)
-                if (IsAlreadyApproved(btnKhoa, btnXem, lblNguoiKhoa))
+                ApprovalVerificationStatus postSaveSt = CheckMainWindowApprovalWithLagTolerance(
+                    rootHwnd,
+                    pid,
+                    btnKhoa.Hwnd,
+                    lblNguoiKhoa != null ? lblNguoiKhoa.Hwnd : IntPtr.Zero,
+                    1500);
+                if (postSaveSt == ApprovalVerificationStatus.Approved)
                 {
                     Log("Đã tự duyệt sau khi Lưu → Tiếp tục Xem phiếu.");
+                }
+                else if (postSaveSt == ApprovalVerificationStatus.BusyOrTimeout)
+                {
+                    ReportApprovalGateBlocked(postSaveSt, "sau khi Lưu");
+                    return;
                 }
                 else
                 {
@@ -391,9 +471,10 @@ namespace HisHotkey
             }
 
             // Hard Pre-View Gate: refuse to open Xem phiếu unless strictly approved (LOGT_btnKhoa == Bỏ duyệt/Hủy duyệt)
-            if (!VerifyMainWindowStrictlyApproved(rootHwnd, pid, btnKhoa != null ? btnKhoa.Hwnd : IntPtr.Zero, lblNguoiKhoa != null ? lblNguoiKhoa.Hwnd : IntPtr.Zero))
+            ApprovalVerificationStatus preViewStatus = CheckMainWindowApprovalWithLagTolerance(rootHwnd, pid, btnKhoa != null ? btnKhoa.Hwnd : IntPtr.Zero, lblNguoiKhoa != null ? lblNguoiKhoa.Hwnd : IntPtr.Zero, 2600);
+            if (preViewStatus != ApprovalVerificationStatus.Approved)
             {
-                AlertError("Chưa duyệt ca bệnh (Dừng quy trình)", "Không thể tiếp tục ký số vì nút Duyệt vẫn chưa chuyển sang trạng thái 'Bỏ duyệt'. Vui lòng kiểm tra lại ca bệnh trên eHospital.");
+                ReportApprovalGateBlocked(preViewStatus, "trước khi Xem phiếu");
                 return;
             }
 
@@ -511,12 +592,14 @@ namespace HisHotkey
 
             const int pollMs = 45;
             const int timeoutMs = 4500;
-            int elapsed = 0;
+            const int hardMaxWaitMs = 15000;
+            Stopwatch totalSw = Stopwatch.StartNew();
+            Stopwatch idleSw = Stopwatch.StartNew();
             bool verifiedScreen = false;
             HisControlInfo lblCapNhat = null;
             string beforeCapNhat = "";
 
-            while (elapsed < timeoutMs)
+            while (idleSw.ElapsedMilliseconds < timeoutMs && totalSw.ElapsedMilliseconds < hardMaxWaitMs)
             {
                 if (session.Cancelled || !_config.MasterEnabled || !_config.SaveAssistEnabled)
                     return;
@@ -524,7 +607,6 @@ namespace HisHotkey
                     return;
 
                 Thread.Sleep(pollMs);
-                elapsed += pollMs;
 
                 if (session.Cancelled || !_config.MasterEnabled || !_config.SaveAssistEnabled)
                     return;
@@ -539,7 +621,8 @@ namespace HisHotkey
                     List<HisControlInfo> wControls = Win32Interop.ScanWindowControls(w, pid, 32);
                     if (IsLoadingWindow(w, wControls))
                     {
-                        if (elapsed > timeoutMs - 2000) elapsed = timeoutMs - 2000;
+                        if (totalSw.ElapsedMilliseconds < hardMaxWaitMs)
+                            idleSw.Restart();
                         continue;
                     }
 
@@ -550,7 +633,7 @@ namespace HisHotkey
                     {
                         // Let user confirm manually during Ctrl+S, then keep watching afterwards
                         snapshot.Add(w);
-                        elapsed = 0;
+                        idleSw.Restart();
                         continue;
                     }
 
@@ -577,11 +660,11 @@ namespace HisHotkey
                     verifiedScreen = true;
                 }
 
-                if (verifiedScreen && elapsed >= 450 && !HasActiveLoadingWindow(pid, rootHwnd) && Win32Interop.IsWindowResponsive(rootHwnd, 80))
+                if (verifiedScreen && idleSw.ElapsedMilliseconds >= 450 && !HasActiveLoadingWindow(pid, rootHwnd) && Win32Interop.IsWindowResponsive(rootHwnd, 80))
                 {
                     string afterCapNhat = (lblCapNhat != null ? (Win32Interop.GetWindowTextFast(lblCapNhat.Hwnd) ?? "").Trim() : "");
                     if ((!string.IsNullOrEmpty(afterCapNhat) && afterCapNhat != beforeCapNhat) ||
-                        (elapsed >= 1800 && !HasOpenModalDialog(pid, rootHwnd, IntPtr.Zero, snapshot)))
+                        (idleSw.ElapsedMilliseconds >= 1800 && !HasOpenModalDialog(pid, rootHwnd, IntPtr.Zero, snapshot)))
                     {
                         Thread.Sleep(90);
                         if (session.Cancelled || !_config.MasterEnabled || !_config.SaveAssistEnabled)
@@ -866,12 +949,33 @@ namespace HisHotkey
                 // Commit any active editor via LostFocus before clicking Approve (mouse fallback if focus attach failed)
                 bool committed = Win32Interop.EnsureEditorCommitted(rootHwnd, btnKhoa.Hwnd, 50);
 
-                // Re-check right before clicking so we never accidentally click "Bỏ duyệt"
-                string currentBtnText = (Win32Interop.GetWindowTextFast(btnKhoa.Hwnd) ?? "").Trim();
-                if (IsUnapproveText(currentBtnText))
+                // Re-check with lag-tolerant timeout right before clicking so we NEVER click "Bỏ duyệt" on a slow read
+                Stopwatch preClickSw = Stopwatch.StartNew();
+                string currentBtnText = "";
+                while (true)
                 {
-                    Log("Trạng thái đã chuyển sang Đã duyệt.");
-                    return true;
+                    bool preTimedOut;
+                    currentBtnText = (Win32Interop.GetWindowTextWithTimeout(btnKhoa.Hwnd, 250, out preTimedOut) ?? "").Trim();
+                    if (!preTimedOut && IsUnapproveText(currentBtnText))
+                    {
+                        Log("Trạng thái đã chuyển sang Đã duyệt.");
+                        return true;
+                    }
+                    if (!preTimedOut && IsApproveActionText(currentBtnText))
+                    {
+                        break;
+                    }
+                    if (!preTimedOut && !string.IsNullOrWhiteSpace(currentBtnText))
+                    {
+                        AlertError("Trạng thái nút Duyệt bất thường", "Nút Duyệt đang hiển thị '" + currentBtnText + "', không thể tự bấm.");
+                        return false;
+                    }
+                    if (preClickSw.ElapsedMilliseconds >= 1500)
+                    {
+                        ReportApprovalGateBlocked(ApprovalVerificationStatus.BusyOrTimeout, "trước khi bấm Duyệt");
+                        return false;
+                    }
+                    Thread.Sleep(120);
                 }
 
                 Log("Bấm 'Duyệt' (lần " + attempt + ")...");
@@ -882,13 +986,14 @@ namespace HisHotkey
 
                 bool shouldRetry = false;
                 bool approved = false;
-                int elapsed = 0;
-                const int timeoutMs = 5500;
+                const int timeoutMs = 12000;
+                const int hardMaxWaitMs = 45000;
+                Stopwatch totalSw = Stopwatch.StartNew();
+                Stopwatch idleSw = Stopwatch.StartNew();
 
-                while (elapsed < timeoutMs)
+                while (idleSw.ElapsedMilliseconds < timeoutMs && totalSw.ElapsedMilliseconds < hardMaxWaitMs)
                 {
                     Thread.Sleep(80);
-                    elapsed += 80;
 
                     List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
                     for (int i = 0; i < topWins.Count; i++)
@@ -899,7 +1004,11 @@ namespace HisHotkey
 
                         List<HisControlInfo> wControls = Win32Interop.ScanWindowControls(w, pid, 32);
                         if (IsLoadingWindow(w, wControls))
+                        {
+                            if (totalSw.ElapsedMilliseconds < hardMaxWaitMs)
+                                idleSw.Restart();
                             continue;
+                        }
 
                         bool isBubble = IsBubbleForm(wControls);
                         string msgText = ExtractMessageText(w, wControls);
@@ -912,7 +1021,7 @@ namespace HisHotkey
                                 Log("Tự động xác nhận hộp thoại: " + Shorten(msgText, 80));
                                 Win32Interop.ClickControlAsync(yesBtn.Hwnd);
                                 snapshot.Add(w);
-                                elapsed = 0;
+                                idleSw.Restart();
                                 continue;
                             }
                         }
@@ -963,14 +1072,16 @@ namespace HisHotkey
                     if (shouldRetry) break;
 
                     // Strict approval check: MUST see LOGT_btnKhoa flip to "Bỏ duyệt"/"Hủy duyệt" (never trust btnXem.Enabled alone!)
-                    string afterBtnText = (Win32Interop.GetWindowTextFast(btnKhoa.Hwnd) ?? "").Trim();
+                    bool btTimedOut;
+                    string afterBtnText = (Win32Interop.GetWindowTextWithTimeout(btnKhoa.Hwnd, 200, out btTimedOut) ?? "").Trim();
                     string afterApprover = (lblNguoiKhoa != null && Win32Interop.IsWindow(lblNguoiKhoa.Hwnd)) ? (Win32Interop.GetWindowTextFast(lblNguoiKhoa.Hwnd) ?? "").Trim() : "";
-                    if (IsStrictlyApprovedState(afterBtnText, afterApprover) && !HasActiveLoadingWindow(pid, rootHwnd))
+                    if (!btTimedOut && IsStrictlyApprovedState(afterBtnText, afterApprover) && !HasActiveLoadingWindow(pid, rootHwnd))
                     {
                         Thread.Sleep(80);
-                        string confirmBtnText = (Win32Interop.GetWindowTextFast(btnKhoa.Hwnd) ?? "").Trim();
+                        bool btTimedOut2;
+                        string confirmBtnText = (Win32Interop.GetWindowTextWithTimeout(btnKhoa.Hwnd, 200, out btTimedOut2) ?? "").Trim();
                         string confirmApprover = (lblNguoiKhoa != null && Win32Interop.IsWindow(lblNguoiKhoa.Hwnd)) ? (Win32Interop.GetWindowTextFast(lblNguoiKhoa.Hwnd) ?? "").Trim() : "";
-                        if (IsStrictlyApprovedState(confirmBtnText, confirmApprover))
+                        if (!btTimedOut2 && IsStrictlyApprovedState(confirmBtnText, confirmApprover))
                         {
                             approved = true;
                             Log("Đã xác nhận duyệt thành công ('" + confirmBtnText + "')!");
@@ -982,7 +1093,14 @@ namespace HisHotkey
                 if (approved) return true;
                 if (!shouldRetry)
                 {
-                    AlertError("Quá thời gian chờ Duyệt", "Không nhận được phản hồi từ bước Duyệt sau " + (timeoutMs / 1000) + " giây. Vui lòng kiểm tra cửa sổ eHospital.");
+                    if (totalSw.ElapsedMilliseconds >= hardMaxWaitMs)
+                    {
+                        AlertWarning("eHospital phản hồi quá lâu ở bước Duyệt", "Cửa sổ đang tải (Loading) kéo dài quá 45 giây — đã tự dừng để tránh kẹt phím tắt. Vui lòng kiểm tra eHospital rồi thử lại.");
+                    }
+                    else
+                    {
+                        AlertError("Quá thời gian chờ Duyệt", "Không nhận được phản hồi từ bước Duyệt sau " + (timeoutMs / 1000) + " giây. Vui lòng kiểm tra cửa sổ eHospital.");
+                    }
                     return false;
                 }
             }
@@ -994,11 +1112,12 @@ namespace HisHotkey
         private IntPtr WaitForReviewPopup(int pid, IntPtr mainHwnd, HashSet<IntPtr> beforeSnapshot, int timeoutMs, bool fastMode)
         {
             int pollMs = fastMode ? 35 : 80;
-            int elapsed = 0;
-            while (elapsed < timeoutMs)
+            int hardMaxWaitMs = Math.Max(timeoutMs, 45000);
+            Stopwatch totalSw = Stopwatch.StartNew();
+            Stopwatch idleSw = Stopwatch.StartNew();
+            while (idleSw.ElapsedMilliseconds < timeoutMs && totalSw.ElapsedMilliseconds < hardMaxWaitMs)
             {
                 Thread.Sleep(pollMs);
-                elapsed += pollMs;
 
                 if (fastMode)
                     WindowCloakManager.SweepPid(pid);
@@ -1013,8 +1132,8 @@ namespace HisHotkey
                     List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid);
                     if (IsLoadingWindow(w, cs))
                     {
-                        // Reset timeout partially while report is generating
-                        if (elapsed > timeoutMs - 5000) elapsed = timeoutMs - 5000;
+                        if (totalSw.ElapsedMilliseconds < hardMaxWaitMs)
+                            idleSw.Restart();
                         continue;
                     }
 
@@ -1108,10 +1227,13 @@ namespace HisHotkey
                             continue;
                         }
                         // Hard Pre-Sign Gate: ensure main HIS window is strictly approved right before clicking Sign!
-                        if (mainHwnd == IntPtr.Zero || !VerifyMainWindowStrictlyApproved(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd))
+                        ApprovalVerificationStatus preSignSt = (mainHwnd == IntPtr.Zero)
+                            ? ApprovalVerificationStatus.NotApproved
+                            : CheckMainWindowApprovalWithLagTolerance(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd, 2600);
+                        if (preSignSt != ApprovalVerificationStatus.Approved)
                         {
                             if (fastMode) WindowCloakManager.EndSession(pid, true);
-                            AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Đã chặn thao tác ký số vì ca bệnh chưa được duyệt trên màn hình chính eHospital.");
+                            ReportApprovalGateBlocked(preSignSt, "trước khi bấm Ký số");
                             return false;
                         }
                         Log("Bấm '" + targetLabel + "'...");
@@ -1124,10 +1246,13 @@ namespace HisHotkey
                 {
                     lastUiaAttemptMs = waitMs;
                     // Hard Pre-Sign Gate before UIA fallback click too!
-                    if (mainHwnd == IntPtr.Zero || !VerifyMainWindowStrictlyApproved(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd))
+                    ApprovalVerificationStatus preSignUiaSt = (mainHwnd == IntPtr.Zero)
+                        ? ApprovalVerificationStatus.NotApproved
+                        : CheckMainWindowApprovalWithLagTolerance(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd, 2600);
+                    if (preSignUiaSt != ApprovalVerificationStatus.Approved)
                     {
                         if (fastMode) WindowCloakManager.EndSession(pid, true);
-                        AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Đã chặn thao tác ký số vì ca bệnh chưa được duyệt trên màn hình chính eHospital.");
+                        ReportApprovalGateBlocked(preSignUiaSt, "trước khi bấm Ký số (UIA)");
                         return false;
                     }
                     // Fallback to UI Automation for ToolStripButton / DevExpress BarButtonItem
@@ -1262,10 +1387,13 @@ namespace HisHotkey
                     HisControlInfo slot1 = FindControlByName(popupControls, "TOOLBARKYSO1");
                     if (slot1 != null && slot1.Visible && slot1.Enabled)
                     {
-                        if (mainHwnd == IntPtr.Zero || !VerifyMainWindowStrictlyApproved(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd))
+                        ApprovalVerificationStatus slotSt = (mainHwnd == IntPtr.Zero)
+                            ? ApprovalVerificationStatus.NotApproved
+                            : CheckMainWindowApprovalWithLagTolerance(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd, 2600);
+                        if (slotSt != ApprovalVerificationStatus.Approved)
                         {
                             if (fastMode) WindowCloakManager.EndSession(pid, true);
-                            AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Đã chặn thao tác ký số vì ca bệnh chưa được duyệt trên màn hình chính eHospital.");
+                            ReportApprovalGateBlocked(slotSt, "trước khi chọn vị trí ký số");
                             return false;
                         }
                         Log("Chọn vị trí ký số mặc định (TOOLBARKYSO1)...");
@@ -1283,10 +1411,13 @@ namespace HisHotkey
                     HisControlInfo retryBtn = FindPopupSignButton(popupControlsRetry, signAndPrint);
                     if (retryBtn != null && retryBtn.Enabled)
                     {
-                        if (mainHwnd == IntPtr.Zero || !VerifyMainWindowStrictlyApproved(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd))
+                        ApprovalVerificationStatus retrySt = (mainHwnd == IntPtr.Zero)
+                            ? ApprovalVerificationStatus.NotApproved
+                            : CheckMainWindowApprovalWithLagTolerance(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd, 2600);
+                        if (retrySt != ApprovalVerificationStatus.Approved)
                         {
                             if (fastMode) WindowCloakManager.EndSession(pid, true);
-                            AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Đã chặn thao tác ký số vì ca bệnh chưa được duyệt trên màn hình chính eHospital.");
+                            ReportApprovalGateBlocked(retrySt, "trước khi thử bấm lại Ký số");
                             return false;
                         }
                         retriedClick = true;
@@ -2863,9 +2994,9 @@ namespace HisHotkey
                 Win32Interop.IsWindow(ownerRoot) &&
                 Win32Interop.GetWindowPid(ownerRoot) == pid)
             {
-                for (int attempt = 0; attempt < 2; attempt++)
+                for (int attempt = 0; attempt < 12; attempt++)
                 {
-                    if (attempt > 0) Thread.Sleep(60);
+                    if (attempt > 0) Thread.Sleep(attempt == 1 ? 60 : 150);
                     List<HisControlInfo> cs = Win32Interop.ScanWindowControls(ownerRoot, pid);
                     HisControlInfo bk = FindApproveButton(cs, true);
                     if (bk != null)
@@ -2876,6 +3007,9 @@ namespace HisHotkey
                         lblNguoiKhoaHwnd = (lb != null) ? lb.Hwnd : IntPtr.Zero;
                         return true;
                     }
+                    // Fail closed quickly if owner is clearly responsive, loaded, and truly lacks an approval button
+                    if (attempt >= 1 && cs.Count > 0 && Win32Interop.IsWindowResponsive(ownerRoot, 120) && !HasActiveLoadingWindow(pid, ownerRoot))
+                        return false;
                 }
                 // Owner exists but has no visible approval button -> fail closed!
                 return false;
@@ -2918,35 +3052,115 @@ namespace HisHotkey
             return false;
         }
 
-        public static bool VerifyMainWindowStrictlyApproved(IntPtr mainHwnd, int pid, IntPtr btnKhoaHwnd, IntPtr lblNguoiKhoaHwnd)
+        public static ApprovalVerificationStatus ClassifyApprovalRead(string btnText, bool timedOut, bool hasLoadingWindow)
+        {
+            if (!timedOut && IsUnapproveText(btnText))
+                return ApprovalVerificationStatus.Approved;
+            if (timedOut || string.IsNullOrWhiteSpace(btnText) || hasLoadingWindow)
+                return ApprovalVerificationStatus.BusyOrTimeout;
+            return ApprovalVerificationStatus.NotApproved;
+        }
+
+        public static ApprovalVerificationStatus CheckMainWindowApprovalWithLagTolerance(
+            IntPtr mainHwnd,
+            int pid,
+            IntPtr btnKhoaHwnd,
+            IntPtr lblNguoiKhoaHwnd,
+            int maxWaitMs)
         {
             if (mainHwnd == IntPtr.Zero || !Win32Interop.IsWindow(mainHwnd))
-                return false;
+                return ApprovalVerificationStatus.NotApproved;
 
-            if (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd) || !Win32Interop.IsWindowVisible(btnKhoaHwnd))
+            Stopwatch sw = Stopwatch.StartNew();
+            while (true)
             {
-                List<HisControlInfo> cs = Win32Interop.ScanWindowControls(mainHwnd, pid);
-                HisControlInfo bk = FindApproveButton(cs, true);
-                HisControlInfo lb = FindControlByName(cs, "lbTenNguoiKhoa", true);
-                btnKhoaHwnd = (bk != null) ? bk.Hwnd : IntPtr.Zero;
-                lblNguoiKhoaHwnd = (lb != null) ? lb.Hwnd : IntPtr.Zero;
+                if (!Win32Interop.IsWindow(mainHwnd))
+                    return ApprovalVerificationStatus.NotApproved;
+
+                if (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd) || !Win32Interop.IsWindowVisible(btnKhoaHwnd))
+                {
+                    List<HisControlInfo> cs = Win32Interop.ScanWindowControls(mainHwnd, pid);
+                    HisControlInfo bk = FindApproveButton(cs, true);
+                    HisControlInfo lb = FindControlByName(cs, "lbTenNguoiKhoa", true);
+                    btnKhoaHwnd = (bk != null) ? bk.Hwnd : IntPtr.Zero;
+                    lblNguoiKhoaHwnd = (lb != null) ? lb.Hwnd : IntPtr.Zero;
+                }
+
+                if (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd) || !Win32Interop.IsWindowVisible(btnKhoaHwnd))
+                {
+                    if (maxWaitMs <= 0)
+                        return ApprovalVerificationStatus.NotApproved;
+                    bool loadingNow = HasActiveLoadingWindow(pid, mainHwnd);
+                    bool responsiveNow = Win32Interop.IsWindowResponsive(mainHwnd, 150);
+                    if (sw.ElapsedMilliseconds < maxWaitMs && (loadingNow || !responsiveNow || sw.ElapsedMilliseconds < 600))
+                    {
+                        Thread.Sleep(120);
+                        continue;
+                    }
+                    if (!loadingNow && responsiveNow)
+                        return ApprovalVerificationStatus.NotApproved;
+                    return ApprovalVerificationStatus.BusyOrTimeout;
+                }
+
+                bool timedOut;
+                string btnText = (Win32Interop.GetWindowTextWithTimeout(btnKhoaHwnd, 250, out timedOut) ?? "").Trim();
+                bool loading = HasActiveLoadingWindow(pid, mainHwnd);
+                ApprovalVerificationStatus st = ClassifyApprovalRead(btnText, timedOut, loading);
+
+                if (st == ApprovalVerificationStatus.Approved)
+                    return ApprovalVerificationStatus.Approved;
+
+                if (st == ApprovalVerificationStatus.NotApproved)
+                {
+                    if (maxWaitMs <= 0)
+                        return ApprovalVerificationStatus.NotApproved;
+
+                    // Single brief confirm re-read in case HIS is mid-transition right after Approve
+                    Thread.Sleep(150);
+                    bool timedOut2;
+                    string btnText2 = (Win32Interop.GetWindowTextWithTimeout(btnKhoaHwnd, 250, out timedOut2) ?? "").Trim();
+                    bool loading2 = HasActiveLoadingWindow(pid, mainHwnd);
+                    ApprovalVerificationStatus st2 = ClassifyApprovalRead(btnText2, timedOut2, loading2);
+                    if (st2 == ApprovalVerificationStatus.Approved)
+                        return ApprovalVerificationStatus.Approved;
+                    if (st2 == ApprovalVerificationStatus.NotApproved)
+                        return ApprovalVerificationStatus.NotApproved;
+                }
+
+                if (maxWaitMs <= 0 || sw.ElapsedMilliseconds >= maxWaitMs)
+                    return ApprovalVerificationStatus.BusyOrTimeout;
+
+                Thread.Sleep(120);
             }
+        }
 
-            if (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd) || !Win32Interop.IsWindowVisible(btnKhoaHwnd))
-                return false;
-
-            string btnText = (Win32Interop.GetWindowTextFast(btnKhoaHwnd) ?? "").Trim();
-            string approverText = (lblNguoiKhoaHwnd != IntPtr.Zero && Win32Interop.IsWindow(lblNguoiKhoaHwnd) && Win32Interop.IsWindowVisible(lblNguoiKhoaHwnd))
-                ? (Win32Interop.GetWindowTextFast(lblNguoiKhoaHwnd) ?? "").Trim()
-                : "";
-            return IsStrictlyApprovedState(btnText, approverText);
+        public static bool VerifyMainWindowStrictlyApproved(IntPtr mainHwnd, int pid, IntPtr btnKhoaHwnd, IntPtr lblNguoiKhoaHwnd)
+        {
+            return CheckMainWindowApprovalWithLagTolerance(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd, 0) == ApprovalVerificationStatus.Approved;
         }
 
         private static bool IsAlreadyApproved(HisControlInfo btnKhoa, HisControlInfo btnXem, HisControlInfo lblNguoiKhoa)
         {
-            string btnText = (btnKhoa != null && Win32Interop.IsWindow(btnKhoa.Hwnd)) ? (Win32Interop.GetWindowTextFast(btnKhoa.Hwnd) ?? "").Trim() : "";
-            string approverText = (lblNguoiKhoa != null && Win32Interop.IsWindow(lblNguoiKhoa.Hwnd)) ? (Win32Interop.GetWindowTextFast(lblNguoiKhoa.Hwnd) ?? "").Trim() : "";
+            bool btTo, lbTo;
+            string btnText = (btnKhoa != null && Win32Interop.IsWindow(btnKhoa.Hwnd)) ? (Win32Interop.GetWindowTextWithTimeout(btnKhoa.Hwnd, 150, out btTo) ?? "").Trim() : "";
+            string approverText = (lblNguoiKhoa != null && Win32Interop.IsWindow(lblNguoiKhoa.Hwnd)) ? (Win32Interop.GetWindowTextWithTimeout(lblNguoiKhoa.Hwnd, 150, out lbTo) ?? "").Trim() : "";
             return IsStrictlyApprovedState(btnText, approverText);
+        }
+
+        public static bool IsApproveActionText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return string.Equals(text.Trim(), "Duyệt", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool ShouldBlockAutoConfirmDialog(string msgText)
+        {
+            if (string.IsNullOrWhiteSpace(msgText)) return false;
+            string norm = HisQuickHistory.ModalityClassifier.NormalizeText(msgText);
+            return norm.IndexOf("bo duyet", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("huy duyet", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("mo khoa", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("xoa", StringComparison.Ordinal) >= 0;
         }
 
         private static bool IsUnapproveText(string text)
@@ -3091,7 +3305,7 @@ namespace HisHotkey
             string title = (Win32Interop.GetWindowTextFast(hwnd) ?? "").Trim();
             bool hasYes = FindYesButton(controls) != null;
             if (!hasYes) return false;
-            if (LooksLikeErrorMessage(msgText)) return false;
+            if (LooksLikeErrorMessage(msgText) || ShouldBlockAutoConfirmDialog(msgText)) return false;
             return title.IndexOf("XÁC NHẬN", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    title.IndexOf("CONFIRM", StringComparison.OrdinalIgnoreCase) >= 0;
         }

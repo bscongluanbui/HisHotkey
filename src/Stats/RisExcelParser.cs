@@ -35,7 +35,9 @@ namespace HisStats
         public string SourceFilePath { get; set; }
         public string DateRangeSubtitle { get; set; }
         public string LoggedInDoctor { get; set; }
+        public DateTime? ExportedAt { get; set; }
         public DateTime LoadedAt { get; set; }
+        public bool UsedHiddenFastExport { get; set; }
         public List<CaseRecord> Records { get; set; }
         public int? ReportGrandTotal { get; set; }
         public int ParsedTotal { get; set; }
@@ -67,6 +69,8 @@ namespace HisStats
             ParsedReportResult result = new ParsedReportResult();
             result.SourceFilePath = xlsxPath;
             result.LoadedAt = DateTime.Now;
+            try { result.ExportedAt = File.GetLastWriteTime(xlsxPath); }
+            catch { result.ExportedAt = result.LoadedAt; }
 
             using (FileStream fs = new FileStream(xlsxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (ZipArchive zip = new ZipArchive(fs, ZipArchiveMode.Read, false))

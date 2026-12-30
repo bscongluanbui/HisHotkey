@@ -80,6 +80,7 @@
     <Compile Include="src\Stats\StatsChartsPanel.cs" />
     <Compile Include="src\Stats\DataCleanupDialog.cs" />
     <Compile Include="src\Stats\StatsDashboardPanel.cs" />
+    <Compile Include="src\ModernAlertDialog.cs" />
     <Compile Include="src\MainForm.cs" />
     <Compile Include="src\Program.cs" />
   </ItemGroup>

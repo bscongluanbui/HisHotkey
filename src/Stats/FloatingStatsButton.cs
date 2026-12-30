@@ -247,6 +247,13 @@ namespace HisStats
             if ((HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_ESCAPE) & 0x8001) != 0)
             {
                 CancelMoveMode();
+                return;
+            }
+            if (!_isDragging &&
+                (HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_RBUTTON) & 0x8001) != 0 &&
+                !Bounds.Contains(Cursor.Position))
+            {
+                CancelMoveMode();
             }
         }
 
@@ -711,6 +718,13 @@ namespace HisStats
                 Win32Helper.ShowWindow(Handle, Win32Helper.SW_HIDE);
                 _showing = false;
             }
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture && _isDragging)
+                CancelMoveMode();
         }
 
         protected override void OnMouseEnter(EventArgs e)

@@ -999,6 +999,13 @@ namespace HisQuickHistory
             return 2; // right
         }
 
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture && _isDragging)
+                CancelEditMode();
+        }
+
         protected override void OnMouseEnter(EventArgs e)
         {
             base.OnMouseEnter(e);

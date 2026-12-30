@@ -62,6 +62,7 @@ namespace HisHotkey
         static int Main(string[] args)
         {
             HisQuickHistory.Win32Helper.EnablePerMonitorDpiAwareness();
+            AutoUpdateManager.EnsureTlsConfigured();
 
             bool selfTest = false;
             bool startMinimized = false;
@@ -151,6 +152,7 @@ namespace HisHotkey
                     try { WindowCloakManager.UninstallHook(); } catch { }
                     try { Win32Interop.CleanupRemoteBuffers(); } catch { }
                     try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+                    try { HisStats.Win32Helper.CleanupRemoteBuffers(); } catch { }
                     WriteCrashLog(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "crash.log"), "ThreadException", e != null ? e.Exception : null);
                 };
                 AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
@@ -158,6 +160,7 @@ namespace HisHotkey
                     try { WindowCloakManager.UninstallHook(); } catch { }
                     try { Win32Interop.CleanupRemoteBuffers(); } catch { }
                     try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+                    try { HisStats.Win32Helper.CleanupRemoteBuffers(); } catch { }
                     WriteCrashLog(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "crash.log"), "UnhandledException", e != null ? (e.ExceptionObject as Exception) : null);
                 };
                 AppDomain.CurrentDomain.ProcessExit += delegate
@@ -165,6 +168,7 @@ namespace HisHotkey
                     try { WindowCloakManager.UninstallHook(); } catch { }
                     try { Win32Interop.CleanupRemoteBuffers(); } catch { }
                     try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+                    try { HisStats.Win32Helper.CleanupRemoteBuffers(); } catch { }
                 };
 
                 Application.EnableVisualStyles();
@@ -2129,6 +2133,283 @@ namespace HisHotkey
                 }
                 report.AppendLine((test9gOk ? "[PASS]" : "[FAIL]") + " 9g. QuickHistory obstacle-free X-Quang layout, custom move/resize round-trip & edit modes");
                 if (!test9gOk) allPassed = false;
+
+                // 9h. Export timestamp badge formatting & top-card non-overlap layout
+                bool test9hOk = false;
+                try
+                {
+                    DateTime refNow = new DateTime(2026, 12, 30, 14, 30, 0);
+                    string sNull = HisStats.StatsDashboardPanel.FormatExportTimeLabel(null, refNow);
+                    string sSec = HisStats.StatsDashboardPanel.FormatExportTimeLabel(refNow.AddSeconds(-20), refNow);
+                    string sMin = HisStats.StatsDashboardPanel.FormatExportTimeLabel(refNow.AddMinutes(-15), refNow);
+                    string sHr = HisStats.StatsDashboardPanel.FormatExportTimeLabel(refNow.AddHours(-3), refNow);
+                    string sYest = HisStats.StatsDashboardPanel.FormatExportTimeLabel(refNow.AddDays(-1), refNow);
+                    string sOld = HisStats.StatsDashboardPanel.FormatExportTimeLabel(refNow.AddDays(-3), refNow);
+                    bool fmt9hOk = sNull.Contains("Chưa có dữ liệu") &&
+                                 sSec.Contains("vừa xong") &&
+                                 sMin.Contains("15 phút trước") &&
+                                 sHr.Contains("3 giờ trước") &&
+                                 sYest.Contains("hôm qua") &&
+                                 sOld.Contains("3 ngày trước");
+
+                    float sc9h = HisQuickHistory.Win32Helper.GetSystemDpiScale();
+                    bool layoutOk = false;
+                    using (Form h9h = new Form())
+                    {
+                        h9h.StartPosition = FormStartPosition.Manual;
+                        h9h.Location = new System.Drawing.Point(-2600, -2600);
+                        h9h.Size = new System.Drawing.Size((int)Math.Round(1140 * sc9h), (int)Math.Round(720 * sc9h));
+                        h9h.Show();
+                        using (HisStats.StatsDashboardPanel sp9h = new HisStats.StatsDashboardPanel(h9h, sc9h, delegate { return true; }, delegate { return false; }, null, null))
+                        {
+                            h9h.Controls.Add(sp9h);
+                            Application.DoEvents();
+                            bool w1140 = sp9h.VerifyTopCardExportTimeLayoutForTest();
+                            h9h.Size = new System.Drawing.Size((int)Math.Round(960 * sc9h), (int)Math.Round(720 * sc9h));
+                            Application.DoEvents();
+                            bool w960 = sp9h.VerifyTopCardExportTimeLayoutForTest();
+                            h9h.Size = new System.Drawing.Size((int)Math.Round(900 * sc9h), (int)Math.Round(720 * sc9h));
+                            Application.DoEvents();
+                            bool w900 = sp9h.VerifyTopCardExportTimeLayoutForTest();
+                            layoutOk = w1140 && w960 && w900;
+                            if (!layoutOk)
+                                report.AppendLine("  9h width detail: w1140=" + w1140 + " w960=" + w960 + " w900=" + w900);
+                            sp9h.Shutdown();
+                            h9h.Controls.Remove(sp9h);
+                        }
+                        h9h.Close();
+                    }
+                    test9hOk = fmt9hOk && layoutOk;
+                    if (!test9hOk)
+                        report.AppendLine("  9h detail: fmt=" + fmt9hOk + " layout=" + layoutOk);
+                }
+                catch (Exception ex9h)
+                {
+                    test9hOk = false;
+                    report.AppendLine("  9h error: " + ex9h.Message);
+                }
+                report.AppendLine((test9hOk ? "[PASS]" : "[FAIL]") + " 9h. Export timestamp badge formatting & non-overlap layout (1140/960)");
+                if (!test9hOk) allPassed = false;
+
+                // 9i. Safe 2-tier hidden-tab fast export config, eligibility, hidden control detection & cloak restore
+                bool test9iOk = false;
+                try
+                {
+                    // 1) StatsConfig EnableHiddenFastExport round-trip + legacy default true
+                    HisStats.StatsConfig scDef = new HisStats.StatsConfig();
+                    HisStats.StatsConfig scFalse = new HisStats.StatsConfig { EnableHiddenFastExport = false };
+                    HisStats.StatsConfig scRt = HisStats.StatsConfig.Deserialize(scFalse.Serialize());
+                    HisStats.StatsConfig scLegacy = HisStats.StatsConfig.Deserialize("{\"ShowFloatingButton\":true}");
+                    bool cfg9iOk = scDef.EnableHiddenFastExport && !scRt.EnableHiddenFastExport && scLegacy.EnableHiddenFastExport;
+
+                    // 2) Synthetic hidden RPT02 controls + overlapping fake visible RIS03 controls under another parent
+                    IntPtr hDyn = new IntPtr(1001);
+                    IntPtr hRis03 = new IntPtr(9999);
+                    List<HisStats.ControlInfo> synHidden = new List<HisStats.ControlInfo>
+                    {
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1000), ControlName = "txtTim", ClassName = "WindowsForms10.EDIT", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 50, Top = 60, Right = 300, Bottom = 85 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1009), ControlName = "btnExport", ClassName = "WindowsForms10.BUTTON", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 160, Top = 850, Right = 230, Bottom = 888 } },
+                        new HisStats.ControlInfo { Hwnd = hDyn, ControlName = "DynamicLayoutPanel", ClassName = "WindowsForms10.Window.88", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 310, Top = 90, Right = 1300, Bottom = 850 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1011), ParentHwnd = hDyn, ClassName = "WindowsForms10.STATIC", Text = "Từ ngày", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 320, Top = 105, Right = 400, Bottom = 130 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1012), ParentHwnd = hDyn, ClassName = "WindowsForms10.EDIT", ControlName = "dateEntry", Text = "30/12/2026", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 405, Top = 105, Right = 780, Bottom = 130 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1013), ParentHwnd = hDyn, ClassName = "WindowsForms10.STATIC", Text = "Đến ngày", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 320, Top = 135, Right = 400, Bottom = 160 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1014), ParentHwnd = hDyn, ClassName = "WindowsForms10.EDIT", ControlName = "dateEntry", Text = "30/12/2026", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 405, Top = 135, Right = 780, Bottom = 160 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1015), ParentHwnd = hDyn, ClassName = "WindowsForms10.STATIC", Text = "Nhóm dịch vụ", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 320, Top = 165, Right = 400, Bottom = 190 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1016), ParentHwnd = hDyn, ClassName = "WindowsForms10.COMBOBOX", Text = "", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 405, Top = 165, Right = 780, Bottom = 190 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1017), ParentHwnd = hDyn, ClassName = "WindowsForms10.STATIC", Text = "Người duyệt", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 320, Top = 195, Right = 400, Bottom = 220 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1018), ParentHwnd = hDyn, ClassName = "WindowsForms10.COMBOBOX", Text = "", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 405, Top = 195, Right = 780, Bottom = 220 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1019), ParentHwnd = hDyn, ClassName = "WindowsForms10.STATIC", Text = "Trạng thái duyệt", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 320, Top = 225, Right = 400, Bottom = 250 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(1020), ParentHwnd = hDyn, ClassName = "WindowsForms10.COMBOBOX", Text = "Đã duyệt", Visible = false, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 405, Top = 225, Right = 780, Bottom = 250 } },
+                        // Overlapping RIS03 controls that MUST be ignored by hidden RPT02 detection
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(9001), ParentHwnd = hRis03, ClassName = "WindowsForms10.STATIC", Text = "Từ ngày", Visible = true, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 320, Top = 105, Right = 400, Bottom = 130 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(9002), ParentHwnd = hRis03, ClassName = "WindowsForms10.EDIT", ControlName = "dateEntry", Text = "01/01/2026", Visible = true, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 405, Top = 105, Right = 780, Bottom = 130 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(9003), ParentHwnd = hRis03, ClassName = "WindowsForms10.STATIC", Text = "Nhóm dịch vụ", Visible = true, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 320, Top = 165, Right = 400, Bottom = 190 } },
+                        new HisStats.ControlInfo { Hwnd = new IntPtr(9004), ParentHwnd = hRis03, ClassName = "WindowsForms10.COMBOBOX", Text = "SIÊU ÂM", Visible = true, Enabled = true, Rect = new HisStats.Win32Helper.RECT { Left = 405, Top = 165, Right = 780, Bottom = 190 } }
+                    };
+                    HisStats.Rpt02Controls rVis = HisStats.HisReportRunner.FindRpt02Controls(synHidden, false);
+                    HisStats.Rpt02Controls rHid = HisStats.HisReportRunner.FindRpt02Controls(synHidden, true);
+                    bool detect9iOk = !rVis.HasCoreParams && rHid.HasCoreParams && rHid.IsHidden &&
+                                      rHid.BtnExportHwnd == new IntPtr(1009) &&
+                                      rHid.DateFromHwnd == new IntPtr(1012) &&
+                                      rHid.NhomDichVuComboHwnd == new IntPtr(1016) &&
+                                      HisStats.HisReportRunner.LooksLikeSaveFileDialog("Save As", new List<HisStats.ControlInfo>()) &&
+                                      HisStats.HisReportRunner.LooksLikeSaveFileDialog("Lưu tệp", new List<HisStats.ControlInfo>()) &&
+                                      !HisStats.HisReportRunner.LooksLikeSaveFileDialog("Thông báo lỗi", new List<HisStats.ControlInfo>());
+
+                    // 3) CanUseHiddenFastReExport guard checks
+                    DateTime dToday = new DateTime(2026, 12, 30);
+                    string codeTxt = "CLS - 02 (RIS00B0300302)";
+                    bool okExact = HisStats.HisReportRunner.CanUseHiddenFastReExport(rHid, codeTxt, "30/12/2026", "30/12/2026", "", "", "Đã duyệt", dToday, dToday, false);
+                    bool noDiffDay = !HisStats.HisReportRunner.CanUseHiddenFastReExport(rHid, codeTxt, "29/12/2026", "30/12/2026", "", "", "Đã duyệt", dToday, dToday, false);
+                    bool noNhom = !HisStats.HisReportRunner.CanUseHiddenFastReExport(rHid, codeTxt, "30/12/2026", "30/12/2026", "SIÊU ÂM", "", "Đã duyệt", dToday, dToday, false);
+                    bool noStateMismatch = !HisStats.HisReportRunner.CanUseHiddenFastReExport(rHid, codeTxt, "30/12/2026", "30/12/2026", "", "", "", dToday, dToday, false);
+                    bool okUnappr = HisStats.HisReportRunner.CanUseHiddenFastReExport(rHid, codeTxt, "30/12/2026", "30/12/2026", "", "", "", dToday, dToday, true);
+                    rHid.BtnExportEnabled = false;
+                    bool noDisabled = !HisStats.HisReportRunner.CanUseHiddenFastReExport(rHid, codeTxt, "30/12/2026", "30/12/2026", "", "", "Đã duyệt", dToday, dToday, false);
+                    bool elig9iOk = okExact && noDiffDay && noNhom && noStateMismatch && okUnappr && noDisabled;
+
+                    // 4) ScopedSaveDialogCloak apply & restore
+                    bool cloak9iOk = false;
+                    using (Form cDlg = new Form())
+                    {
+                        cDlg.StartPosition = FormStartPosition.Manual;
+                        cDlg.Location = new System.Drawing.Point(-2600, -2600);
+                        cDlg.Size = new System.Drawing.Size(320, 200);
+                        cDlg.Show();
+                        long beforeEx = HisStats.Win32Helper.GetWindowLongPtr(cDlg.Handle, HisStats.Win32Helper.GWL_EXSTYLE).ToInt64();
+                        bool insideLayered = false;
+                        using (HisStats.ScopedSaveDialogCloak clk = new HisStats.ScopedSaveDialogCloak(cDlg.Handle, true))
+                        {
+                            long midEx = HisStats.Win32Helper.GetWindowLongPtr(cDlg.Handle, HisStats.Win32Helper.GWL_EXSTYLE).ToInt64();
+                            insideLayered = clk.IsCloaked && ((midEx & HisStats.Win32Helper.WS_EX_LAYERED) != 0);
+                        }
+                        long afterEx = HisStats.Win32Helper.GetWindowLongPtr(cDlg.Handle, HisStats.Win32Helper.GWL_EXSTYLE).ToInt64();
+                        cloak9iOk = insideLayered && (afterEx == beforeEx);
+                        cDlg.Close();
+                    }
+
+                    // 5) DPI-safe MSAA client offset calculation for PMv2 -> DPI-unaware PostMessage(WM_LBUTTONDOWN)
+                    int accCx1, accCy1, accCx2, accCy2;
+                    bool accOffOk = HisStats.Win32Helper.ComputeAccClientOffset(3, 93, 4 + 80, 245 + 12, 1.0f, out accCx1, out accCy1) &&
+                                    accCx1 == 81 && accCy1 == 164 &&
+                                    HisStats.Win32Helper.ComputeAccClientOffset(3, 93, 4 + 80, 245 + 12, 2.0f, out accCx2, out accCy2) &&
+                                    accCx2 == 162 && accCy2 == 328;
+
+                    test9iOk = cfg9iOk && detect9iOk && elig9iOk && cloak9iOk && accOffOk;
+                    if (!test9iOk)
+                        report.AppendLine("  9i detail: cfg=" + cfg9iOk + " detect=" + detect9iOk + " elig=" + elig9iOk + " cloak=" + cloak9iOk + " accOff=" + accOffOk);
+                }
+                catch (Exception ex9i)
+                {
+                    test9iOk = false;
+                    report.AppendLine("  9i error: " + ex9i.Message);
+                }
+                report.AppendLine((test9iOk ? "[PASS]" : "[FAIL]") + " 9i. Safe 2-tier hidden-tab fast export config, detection, guards & cloak restore");
+                if (!test9iOk) allPassed = false;
+
+                // 9j. Lag-resilient approval classification, timeout reader & ModernAlertDialog render
+                bool test9jOk = false;
+                try
+                {
+                    bool cls9jOk =
+                        HisAutomationEngine.ClassifyApprovalRead("Bỏ duyệt", false, false) == HisAutomationEngine.ApprovalVerificationStatus.Approved &&
+                        HisAutomationEngine.ClassifyApprovalRead("Hủy duyệt", false, false) == HisAutomationEngine.ApprovalVerificationStatus.Approved &&
+                        HisAutomationEngine.ClassifyApprovalRead("Duyệt", false, false) == HisAutomationEngine.ApprovalVerificationStatus.NotApproved &&
+                        HisAutomationEngine.ClassifyApprovalRead("", true, false) == HisAutomationEngine.ApprovalVerificationStatus.BusyOrTimeout &&
+                        HisAutomationEngine.ClassifyApprovalRead("", false, false) == HisAutomationEngine.ApprovalVerificationStatus.BusyOrTimeout &&
+                        HisAutomationEngine.ClassifyApprovalRead("Duyệt", false, true) == HisAutomationEngine.ApprovalVerificationStatus.BusyOrTimeout &&
+                        HisAutomationEngine.ClassifyApprovalRead("Bỏ duyệt", true, false) == HisAutomationEngine.ApprovalVerificationStatus.BusyOrTimeout &&
+                        HisAutomationEngine.IsApproveActionText("Duyệt") &&
+                        !HisAutomationEngine.IsApproveActionText("Bỏ duyệt") &&
+                        !HisAutomationEngine.IsApproveActionText("") &&
+                        HisAutomationEngine.ShouldBlockAutoConfirmDialog("Bạn có chắc muốn bỏ duyệt ca bệnh này?") &&
+                        HisAutomationEngine.ShouldBlockAutoConfirmDialog("Bạn có muốn hủy duyệt?") &&
+                        !HisAutomationEngine.ShouldBlockAutoConfirmDialog("Bạn có muốn lưu dữ liệu?");
+
+                    bool readerOk = false;
+                    using (Form f9j = new Form())
+                    {
+                        f9j.StartPosition = FormStartPosition.Manual;
+                        f9j.Location = new System.Drawing.Point(-2600, -2600);
+                        Button b9j = new Button { Text = "Bỏ duyệt", Visible = true, Location = new System.Drawing.Point(10, 10), Size = new System.Drawing.Size(90, 28) };
+                        f9j.Controls.Add(b9j);
+                        f9j.Show();
+                        Application.DoEvents();
+                        bool to1;
+                        string txt9j1 = Win32Interop.GetWindowTextWithTimeout(b9j.Handle, 250, out to1);
+                        bool to2;
+                        string txt9j2 = Win32Interop.GetWindowTextWithTimeout(IntPtr.Zero, 250, out to2);
+                        readerOk = (!to1 && txt9j1 == "Bỏ duyệt" && !to2 && txt9j2 == "");
+                        f9j.Close();
+                    }
+
+                    bool dlgOk = true;
+                    ModernAlertKind[] kinds = new ModernAlertKind[] { ModernAlertKind.Error, ModernAlertKind.Warning, ModernAlertKind.Info };
+                    string[] titles = new string[] {
+                        "Chưa duyệt ca bệnh (Dừng ký số)",
+                        "eHospital đang phản hồi chậm (Tạm dừng ký số)",
+                        "Thông báo cập nhật"
+                    };
+                    string[] details = new string[] {
+                        "Ca bệnh hiện vẫn ở trạng thái CHƯA DUYỆT ('Duyệt') trên màn hình chính eHospital — đã tự động chặn ký số để tránh ký phiếu chưa duyệt.",
+                        "eHospital đang bận tải dữ liệu hoặc mạng chậm nên chưa xác minh kịp trạng thái 'Bỏ duyệt' sau ~2,6 giây.",
+                        "Đã hoàn tất thao tác."
+                    };
+                    for (int k = 0; k < kinds.Length; k++)
+                    {
+                        using (ModernAlertDialog md = new ModernAlertDialog(titles[k], details[k], kinds[k]))
+                        {
+                            if (!md.TopMost || md.Width < 300 || md.Height < 180 || !md.VerifyLayoutNoOverlapForTest())
+                                dlgOk = false;
+                            md.CreateControl();
+                        }
+                    }
+
+                    // Very long multi-line error message must clamp body cleanly and never overlap footer/hint
+                    StringBuilder longErr = new StringBuilder();
+                    for (int li = 0; li < 60; li++)
+                        longErr.AppendLine("Dòng thông báo lỗi chi tiết số " + (li + 1) + ": Ca bệnh CHƯA DUYỆT trên eHospital.");
+                    using (ModernAlertDialog mdLong = new ModernAlertDialog("Chưa duyệt ca bệnh (Dừng ký số)", longErr.ToString(), ModernAlertKind.Error))
+                    {
+                        if (!mdLong.VerifyLayoutNoOverlapForTest())
+                            dlgOk = false;
+                        mdLong.CreateControl();
+                    }
+
+                    int qhCx, qhCy;
+                    bool qhAccOk = HisQuickHistory.Win32Helper.ComputeAccClientOffset(10, 20, 60, 120, 2.0f, out qhCx, out qhCy) &&
+                                   qhCx == 100 && qhCy == 200;
+
+                    test9jOk = cls9jOk && readerOk && dlgOk && qhAccOk;
+                    if (!test9jOk)
+                        report.AppendLine("  9j detail: cls=" + cls9jOk + " reader=" + readerOk + " dlg=" + dlgOk + " qhAcc=" + qhAccOk);
+                }
+                catch (Exception ex9j)
+                {
+                    test9jOk = false;
+                    report.AppendLine("  9j error: " + ex9j.Message);
+                }
+                report.AppendLine((test9jOk ? "[PASS]" : "[FAIL]") + " 9j. Lag-resilient approval classification, timeout reader & ModernAlertDialog");
+                if (!test9jOk) allPassed = false;
+
+                // 9k. Windows 7/8.1/10 TLS 1.2 protocol selection & error classifier
+                bool test9kOk = false;
+                try
+                {
+                    System.Net.SecurityProtocolType tls12 = (System.Net.SecurityProtocolType)3072;
+                    System.Net.SecurityProtocolType pWin7SysDef = AutoUpdateManager.ComputeTargetSecurityProtocol(new Version(6, 1, 7601), System.Net.SecurityProtocolType.SystemDefault);
+                    System.Net.SecurityProtocolType pWin7Tls10 = AutoUpdateManager.ComputeTargetSecurityProtocol(new Version(6, 1, 7601), System.Net.SecurityProtocolType.Tls);
+                    System.Net.SecurityProtocolType pWin81 = AutoUpdateManager.ComputeTargetSecurityProtocol(new Version(6, 3, 9600), System.Net.SecurityProtocolType.SystemDefault);
+                    System.Net.SecurityProtocolType pWin10SysDef = AutoUpdateManager.ComputeTargetSecurityProtocol(new Version(10, 0, 19045), System.Net.SecurityProtocolType.SystemDefault);
+                    System.Net.SecurityProtocolType pWin10Tls10 = AutoUpdateManager.ComputeTargetSecurityProtocol(new Version(10, 0, 22631), System.Net.SecurityProtocolType.Tls);
+
+                    Version realOs = AutoUpdateManager.GetRealWindowsVersion();
+                    AutoUpdateManager.EnsureTlsConfigured();
+                    System.Net.WebException wexTls = new System.Net.WebException(
+                        "The request was aborted: Could not create SSL/TLS secure channel.",
+                        System.Net.WebExceptionStatus.SecureChannelFailure);
+                    System.Net.WebException wexDns = new System.Net.WebException(
+                        "The remote name could not be resolved.",
+                        System.Net.WebExceptionStatus.NameResolutionFailure);
+
+                    test9kOk = (pWin7SysDef == tls12) &&
+                               (pWin7Tls10 == tls12) &&
+                               (pWin81 == tls12) &&
+                               (pWin10SysDef == System.Net.SecurityProtocolType.SystemDefault) &&
+                               (((int)pWin10Tls10 & 3072) != 0) &&
+                               (realOs != null && realOs.Major >= 6) &&
+                               AutoUpdateManager.IsTlsChannelError(wexTls) &&
+                               !AutoUpdateManager.IsTlsChannelError(wexDns);
+                    if (!test9kOk)
+                        report.AppendLine("  9k detail: win7Def=" + (int)pWin7SysDef + " win7Tls10=" + (int)pWin7Tls10 + " win81=" + (int)pWin81 + " realOs=" + (realOs != null ? realOs.ToString() : "null"));
+                }
+                catch (Exception ex9k)
+                {
+                    test9kOk = false;
+                    report.AppendLine("  9k error: " + ex9k.Message);
+                }
+                report.AppendLine((test9kOk ? "[PASS]" : "[FAIL]") + " 9k. Windows 7/8.1/10 TLS 1.2 protocol selection & error classifier");
+                if (!test9kOk) allPassed = false;
 
                 try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
                 try { HisStats.Win32Helper.CleanupRemoteBuffers(); } catch { }
