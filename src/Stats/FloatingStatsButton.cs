@@ -15,6 +15,8 @@ namespace HisStats
             public Rectangle TargetRect;
             public IntPtr HisHwnd;
             public int HisPid;
+            public float EffectiveScale;
+            public Win32Helper.RECT TabChuaRect;
         }
 
         private readonly StatsConfig _config;
@@ -38,6 +40,19 @@ namespace HisStats
         private bool _showing = false;
         private string _displayText = "Thống kê";
         private readonly ToolTip _toolTip;
+        private readonly ContextMenuStrip _menu;
+        private readonly ToolStripMenuItem _miMove;
+        private readonly ToolStripMenuItem _miResetPos;
+        private readonly System.Windows.Forms.Timer _menuDismissTimer;
+        private readonly System.Windows.Forms.Timer _editWatchTimer;
+        private DateTime _menuOpenedUtc = DateTime.MinValue;
+        private volatile bool _menuOpen = false;
+        private volatile bool _moveMode = false;
+        private volatile bool _isDragging = false;
+        private Point _dragStartMouse;
+        private Rectangle _dragStartBounds;
+        private Rectangle _preEditBounds;
+        private Win32Helper.RECT _lastTabChuaRect;
 
         // Background tracker thread-only state
         private IntPtr _cachedHisHwnd = IntPtr.Zero;
@@ -51,9 +66,13 @@ namespace HisStats
         // UI thread-only state
         private int _currentHisPid = 0;
         private IntPtr _currentHisHwnd = IntPtr.Zero;
+        private float _currentScale = 1f;
+        private float _cachedFontPx = 0f;
         private Font _buttonFont;
 
         public event Action<IntPtr, int> StatsButtonClicked;
+
+        public bool IsInteracting { get { return _moveMode || _isDragging || _menuOpen; } }
 
         public FloatingStatsButton(StatsConfig config, Form dashboardForm)
             : this(config, dashboardForm, null, null)
@@ -75,15 +94,160 @@ namespace HisStats
             Size = new Size(96, 26);
             Cursor = Cursors.Hand;
             Text = "Thống kê";
-            _buttonFont = new Font("Segoe UI", 9F, FontStyle.Bold);
-            Font = _buttonFont;
+            _currentScale = HisQuickHistory.Win32Helper.GetSystemDpiScale();
+            EnsureButtonFont(12f * _currentScale);
 
             _toolTip = new ToolTip();
             _toolTip.ShowAlways = true;
             _toolTip.InitialDelay = 250;
             _toolTip.ReshowDelay = 100;
             _toolTip.AutoPopDelay = 12000;
-            _toolTip.SetToolTip(this, "Bấm để mở bảng thống kê ca duyệt CĐHA (RIS00B0300302)");
+            _toolTip.SetToolTip(this, "Bấm để mở bảng thống kê ca duyệt CĐHA (RIS00B0300302)\nChuột phải để di chuyển vị trí nút.");
+
+            _menu = new ContextMenuStrip();
+            _menu.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+            _miMove = new ToolStripMenuItem("→ Di chuyển vị trí nút Thống kê");
+            _miMove.Click += delegate { BeginMoveMode(); };
+            _miResetPos = new ToolStripMenuItem("↺ Đặt lại vị trí mặc định");
+            _miResetPos.Click += delegate { ResetCustomPosition(); };
+            _menu.Items.Add(_miMove);
+            _menu.Items.Add(_miResetPos);
+
+            _menuDismissTimer = new System.Windows.Forms.Timer();
+            _menuDismissTimer.Interval = 40;
+            _menuDismissTimer.Tick += OnMenuDismissTick;
+
+            _editWatchTimer = new System.Windows.Forms.Timer();
+            _editWatchTimer.Interval = 40;
+            _editWatchTimer.Tick += OnEditWatchTick;
+
+            _menu.Opened += delegate
+            {
+                _menuOpen = true;
+                _menuOpenedUtc = DateTime.UtcNow;
+                HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_LBUTTON);
+                HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_RBUTTON);
+                HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_ESCAPE);
+                _menuDismissTimer.Start();
+            };
+            _menu.Closed += delegate
+            {
+                _menuOpen = false;
+                _menuDismissTimer.Stop();
+            };
+        }
+
+        private void EnsureButtonFont(float targetPx)
+        {
+            float px = Math.Max(10f, Math.Min(28f, (float)Math.Round(targetPx)));
+            if (_buttonFont != null && Math.Abs(_cachedFontPx - px) < 0.5f)
+                return;
+            Font old = _buttonFont;
+            _buttonFont = new Font("Segoe UI", px, FontStyle.Bold, GraphicsUnit.Pixel);
+            _cachedFontPx = px;
+            Font = _buttonFont;
+            if (old != null)
+            {
+                try { old.Dispose(); } catch { }
+            }
+        }
+
+        private void ShowContextMenuAt(Point clientPt)
+        {
+            _miMove.Checked = _moveMode;
+            _miResetPos.Enabled = (_config != null && _config.HasCustomButtonPosition);
+            HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_LBUTTON);
+            HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_RBUTTON);
+            HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_ESCAPE);
+            _menu.Show(this, clientPt);
+            if (_menu.IsHandleCreated)
+                Win32Helper.SetForegroundWindow(_menu.Handle);
+        }
+
+        private void OnMenuDismissTick(object sender, EventArgs e)
+        {
+            if (!_menu.Visible)
+            {
+                _menuDismissTimer.Stop();
+                _menuOpen = false;
+                return;
+            }
+            if ((HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_ESCAPE) & 0x8001) != 0)
+            {
+                _menu.Close(ToolStripDropDownCloseReason.Keyboard);
+                return;
+            }
+            if ((DateTime.UtcNow - _menuOpenedUtc).TotalMilliseconds < 150)
+            {
+                HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_LBUTTON);
+                HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_RBUTTON);
+                return;
+            }
+            bool clicked = ((HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_LBUTTON) |
+                             HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_RBUTTON)) & 0x8001) != 0;
+            if (clicked && !_menu.Bounds.Contains(Cursor.Position))
+            {
+                _menu.Close(ToolStripDropDownCloseReason.AppClicked);
+            }
+        }
+
+        private void BeginMoveMode()
+        {
+            _preEditBounds = Bounds;
+            _moveMode = true;
+            _isDragging = false;
+            _isPressed = false;
+            Cursor = Cursors.SizeAll;
+            HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_ESCAPE);
+            _editWatchTimer.Start();
+            Invalidate();
+        }
+
+        private void CancelMoveMode()
+        {
+            if (!_moveMode && !_isDragging) return;
+            Capture = false;
+            _isDragging = false;
+            _moveMode = false;
+            _editWatchTimer.Stop();
+            Cursor = Cursors.Hand;
+            if (IsHandleCreated && _preEditBounds.Width > 0 && _preEditBounds.Height > 0)
+            {
+                Win32Helper.SetWindowPos(
+                    Handle,
+                    Win32Helper.HWND_TOPMOST,
+                    _preEditBounds.X,
+                    _preEditBounds.Y,
+                    _preEditBounds.Width,
+                    _preEditBounds.Height,
+                    Win32Helper.SWP_NOACTIVATE);
+            }
+            Invalidate();
+            RefreshVisibilityNow();
+        }
+
+        private void ResetCustomPosition()
+        {
+            CancelMoveMode();
+            if (_config != null)
+            {
+                _config.ResetCustomButtonPosition();
+                _config.Save();
+            }
+            RefreshVisibilityNow();
+        }
+
+        private void OnEditWatchTick(object sender, EventArgs e)
+        {
+            if (!_moveMode)
+            {
+                _editWatchTimer.Stop();
+                return;
+            }
+            if ((HisQuickHistory.Win32Helper.GetAsyncKeyState(HisQuickHistory.Win32Helper.VK_ESCAPE) & 0x8001) != 0)
+            {
+                CancelMoveMode();
+            }
         }
 
         protected override CreateParams CreateParams
@@ -152,14 +316,32 @@ namespace HisStats
 
         public static int ComputeDesiredWidth(string text, Font font)
         {
-            float dpiScale = HisQuickHistory.Win32Helper.GetSystemDpiScale();
-            int minW = Math.Max(96, (int)Math.Round(96 * dpiScale));
-            int maxW = Math.Max(196, (int)Math.Round(210 * dpiScale));
+            return ComputeDesiredWidth(text, font, HisQuickHistory.Win32Helper.GetSystemDpiScale());
+        }
+
+        public static int ComputeDesiredWidth(string text, Font font, float dpiScale)
+        {
+            float scale = (dpiScale >= 0.75f && dpiScale <= 4f) ? dpiScale : 1f;
+            int minW = Math.Max(78, (int)Math.Round(90 * scale));
+            int maxW = Math.Max(160, (int)Math.Round(210 * scale));
             if (string.IsNullOrWhiteSpace(text))
                 return minW;
-            Font measureFont = font ?? SystemFonts.DefaultFont;
-            Size measured = TextRenderer.MeasureText(text.Trim(), measureFont);
-            int width = measured.Width + (int)Math.Round(24 * dpiScale);
+
+            Size measured;
+            if (font != null)
+            {
+                measured = TextRenderer.MeasureText(text.Trim(), font);
+            }
+            else
+            {
+                float px = Math.Max(10f, Math.Min(28f, (float)Math.Round(12f * scale)));
+                using (Font tmpFont = new Font("Segoe UI", px, FontStyle.Bold, GraphicsUnit.Pixel))
+                {
+                    measured = TextRenderer.MeasureText(text.Trim(), tmpFont);
+                }
+            }
+
+            int width = measured.Width + (int)Math.Round(22 * scale);
             if (width < minW) width = minW;
             if (width > maxW) width = maxW;
             return width;
@@ -172,18 +354,91 @@ namespace HisStats
 
         public static Rectangle ComputeAnchorRect(Win32Helper.RECT hisRect, Win32Helper.RECT radio4Rect, Win32Helper.RECT tabChuaRect, int desiredWidth)
         {
-            float dpiScale = HisQuickHistory.Win32Helper.GetSystemDpiScale();
-            int minW = Math.Max(96, (int)Math.Round(96 * dpiScale));
-            int maxW = Math.Max(196, (int)Math.Round(210 * dpiScale));
+            return ComputeAnchorRect(
+                hisRect,
+                radio4Rect,
+                tabChuaRect,
+                new Win32Helper.RECT(),
+                desiredWidth,
+                HisQuickHistory.Win32Helper.GetSystemDpiScale(),
+                Rectangle.Empty,
+                null);
+        }
+
+        public static Rectangle ComputeAnchorRect(
+            Win32Helper.RECT hisRect,
+            Win32Helper.RECT radio4Rect,
+            Win32Helper.RECT tabChuaRect,
+            Win32Helper.RECT radioListRect,
+            int desiredWidth,
+            float monitorDpiScale,
+            Rectangle workArea,
+            StatsConfig cfg)
+        {
+            float baseScale = (monitorDpiScale >= 0.75f && monitorDpiScale <= 4f) ? monitorDpiScale : 1f;
+            float effectiveScale = baseScale;
+            if (tabChuaRect.Height >= 16 && tabChuaRect.Height <= 100)
+            {
+                float ctrlScale = tabChuaRect.Height / 25f;
+                if (ctrlScale >= 0.75f && ctrlScale <= 3.5f)
+                    effectiveScale = ctrlScale;
+            }
+
+            int minW = Math.Max(76, (int)Math.Round(90 * effectiveScale));
+            int maxW = Math.Max(160, (int)Math.Round(210 * effectiveScale));
             int width = Math.Max(minW, Math.Min(maxW, desiredWidth));
-            int minH = Math.Max(25, (int)Math.Round(25 * dpiScale));
-            int maxH = Math.Max(34, (int)Math.Round(34 * dpiScale));
+
+            int minH = Math.Max(18, (int)Math.Round(18 * effectiveScale));
+            int maxH = Math.Max(28, (int)Math.Round(48 * effectiveScale));
             int height = Math.Max(minH, Math.Min(maxH, tabChuaRect.Height));
-            int x = radio4Rect.Right + 14;
+
+            int minRadioRight = radio4Rect.Left + (int)Math.Round(74 * effectiveScale);
+            int anchorRight = Math.Max(radio4Rect.Right, minRadioRight);
+            if (radioListRect.Width > radio4Rect.Width &&
+                radioListRect.Right > anchorRight &&
+                (radioListRect.Right - radio4Rect.Right) <= (int)Math.Round(95 * effectiveScale))
+            {
+                anchorRight = Math.Max(anchorRight, radioListRect.Right);
+            }
+
+            int gap = Math.Max(8, (int)Math.Round(10 * effectiveScale));
+            int x = anchorRight + gap;
             int y = tabChuaRect.Top;
 
-            if (hisRect.Width > 0 && x + width > hisRect.Right - 8)
-                x = Math.Max(hisRect.Left + 8, hisRect.Right - width - 8);
+            if (cfg != null && cfg.HasCustomButtonPosition)
+            {
+                x = tabChuaRect.Right + (int)Math.Round(cfg.ButtonOffsetX * effectiveScale);
+                y = tabChuaRect.Top + (int)Math.Round(cfg.ButtonOffsetY * effectiveScale);
+            }
+
+            Rectangle clamp = Rectangle.Empty;
+            if (hisRect.Width > 0 && hisRect.Height > 0)
+            {
+                clamp = new Rectangle(hisRect.Left, hisRect.Top, hisRect.Width, hisRect.Height);
+                if (workArea.Width > 0 && workArea.Height > 0)
+                {
+                    Rectangle inter = Rectangle.Intersect(clamp, workArea);
+                    if (inter.Width >= width + 16 && inter.Height >= height + 8)
+                        clamp = inter;
+                }
+            }
+            else if (workArea.Width > 0 && workArea.Height > 0)
+            {
+                clamp = workArea;
+            }
+
+            if (clamp.Width > 0 && clamp.Height > 0)
+            {
+                int maxX = Math.Max(clamp.Left + 4, clamp.Right - width - 4);
+                int minX = clamp.Left + 4;
+                if (x > maxX) x = maxX;
+                if (x < minX) x = minX;
+
+                int maxY = Math.Max(clamp.Top + 2, clamp.Bottom - height - 2);
+                int minY = clamp.Top + 2;
+                if (y > maxY) y = maxY;
+                if (y < minY) y = minY;
+            }
 
             return new Rectangle(x, y, width, height);
         }
@@ -268,7 +523,7 @@ namespace HisStats
 
             int fgPid = Win32Helper.GetWindowPid(fg);
             IntPtr selfHwnd = _selfHwnd;
-            bool fgIsSelfButton = (selfHwnd != IntPtr.Zero && fg == selfHwnd);
+            bool fgIsSelfButton = (selfHwnd != IntPtr.Zero && fg == selfHwnd) || _menuOpen || _moveMode || _isDragging;
             bool fgIsHis = Win32Helper.IsHisProcess(fgPid);
 
             if (!fgIsHis && !fgIsSelfButton)
@@ -343,11 +598,31 @@ namespace HisStats
                 return new TrackerSnapshot { ShouldShow = false };
             }
 
-            Rectangle target = ComputeAnchorRect(hisRect, radio4Rect, tabChuaRect, _desiredWidth);
+            Win32Helper.RECT radioListRect = new Win32Helper.RECT();
+            IntPtr radioParent = Win32Helper.GetParent(_cachedRadio4Hwnd);
+            if (radioParent != IntPtr.Zero && Win32Helper.IsWindow(radioParent))
+                Win32Helper.GetWindowRect(radioParent, out radioListRect);
+
+            float hisScale = HisQuickHistory.Win32Helper.GetDpiScaleForWindow(hisHwnd);
+            float effectiveScale = hisScale;
+            if (tabChuaRect.Height >= 16 && tabChuaRect.Height <= 100)
+            {
+                float cs = tabChuaRect.Height / 25f;
+                if (cs >= 0.75f && cs <= 3.5f) effectiveScale = cs;
+            }
+
+            int scaledW = ComputeDesiredWidth(_displayText, null, effectiveScale);
+            Rectangle hisBounds = new Rectangle(hisRect.Left, hisRect.Top, hisRect.Width, hisRect.Height);
+            Rectangle workArea = (hisBounds.Width > 0 && hisBounds.Height > 0)
+                ? Screen.FromRectangle(hisBounds).WorkingArea
+                : Rectangle.Empty;
+
+            Rectangle target = ComputeAnchorRect(hisRect, radio4Rect, tabChuaRect, radioListRect, scaledW, hisScale, workArea, _config);
 
             // Do not show if our dashboard window is currently covering that spot AND sitting ABOVE eHospital in Z-order
             IntPtr dashHwnd = _dashboardHwnd;
-            if (dashHwnd != IntPtr.Zero &&
+            if (!(_menuOpen || _moveMode || _isDragging) &&
+                dashHwnd != IntPtr.Zero &&
                 Win32Helper.IsWindow(dashHwnd) &&
                 Win32Helper.IsWindowVisible(dashHwnd) &&
                 !Win32Helper.IsIconic(dashHwnd) &&
@@ -371,7 +646,9 @@ namespace HisStats
                 ShouldShow = true,
                 TargetRect = target,
                 HisHwnd = hisHwnd,
-                HisPid = hisPid
+                HisPid = hisPid,
+                EffectiveScale = effectiveScale,
+                TabChuaRect = tabChuaRect
             };
         }
 
@@ -385,6 +662,9 @@ namespace HisStats
                 ? _dashboardForm.Handle
                 : IntPtr.Zero;
 
+            if (_menuOpen || _moveMode || _isDragging)
+                return;
+
             TrackerSnapshot snap = Interlocked.Exchange(ref _latestSnapshot, null);
             if (snap == null || !snap.ShouldShow || !_trackingActive)
             {
@@ -394,8 +674,13 @@ namespace HisStats
 
             _currentHisHwnd = snap.HisHwnd;
             _currentHisPid = snap.HisPid;
+            _currentScale = (snap.EffectiveScale >= 0.75f && snap.EffectiveScale <= 4f) ? snap.EffectiveScale : _currentScale;
+            _lastTabChuaRect = snap.TabChuaRect;
 
             Rectangle target = snap.TargetRect;
+            float fontPx = Math.Max(10f, Math.Min(target.Height * 0.50f, 12f * _currentScale));
+            EnsureButtonFont(fontPx);
+
             Win32Helper.RECT curRc;
             Win32Helper.GetWindowRect(Handle, out curRc);
             bool nativeVis = Win32Helper.IsWindowVisible(Handle);
@@ -420,6 +705,7 @@ namespace HisStats
 
         private void HideButton()
         {
+            if (_menuOpen || _moveMode || _isDragging) return;
             if (_showing || (IsHandleCreated && Win32Helper.IsWindowVisible(Handle)))
             {
                 Win32Helper.ShowWindow(Handle, Win32Helper.SW_HIDE);
@@ -437,31 +723,90 @@ namespace HisStats
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            _isHovered = false;
-            _isPressed = false;
-            Invalidate();
+            if (!_isDragging)
+            {
+                _isHovered = false;
+                _isPressed = false;
+                Invalidate();
+            }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Right)
+            {
+                if (_moveMode)
+                {
+                    CancelMoveMode();
+                    return;
+                }
+                ShowContextMenuAt(new Point(e.X, Height));
+                return;
+            }
             if (e.Button == MouseButtons.Left)
             {
+                if (_moveMode)
+                {
+                    _isDragging = true;
+                    _dragStartMouse = Cursor.Position;
+                    _dragStartBounds = Bounds;
+                    Capture = true;
+                    return;
+                }
                 _isPressed = true;
                 Invalidate();
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_moveMode && _isDragging)
+            {
+                Point cur = Cursor.Position;
+                int nx = _dragStartBounds.X + (cur.X - _dragStartMouse.X);
+                int ny = _dragStartBounds.Y + (cur.Y - _dragStartMouse.Y);
+                Rectangle wa = Screen.FromPoint(cur).WorkingArea;
+                nx = Math.Max(wa.Left + 2, Math.Min(wa.Right - Width - 2, nx));
+                ny = Math.Max(wa.Top + 2, Math.Min(wa.Bottom - Height - 2, ny));
+                Win32Helper.SetWindowPos(Handle, Win32Helper.HWND_TOPMOST, nx, ny, Width, Height, Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOSIZE);
             }
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
-            if (e.Button == MouseButtons.Left && _isPressed)
+            if (e.Button == MouseButtons.Left)
             {
-                _isPressed = false;
-                Invalidate();
-                Action<IntPtr, int> handler = StatsButtonClicked;
-                if (handler != null)
-                    handler(_currentHisHwnd, _currentHisPid);
+                if (_moveMode && _isDragging)
+                {
+                    Capture = false;
+                    _isDragging = false;
+                    _moveMode = false;
+                    _editWatchTimer.Stop();
+                    Cursor = Cursors.Hand;
+                    if (_config != null && _lastTabChuaRect.Height > 0)
+                    {
+                        float sc = (_currentScale >= 0.75f && _currentScale <= 4f) ? _currentScale : 1f;
+                        _config.HasCustomButtonPosition = true;
+                        _config.ButtonOffsetX = (int)Math.Round((Bounds.Left - _lastTabChuaRect.Right) / sc);
+                        _config.ButtonOffsetY = (int)Math.Round((Bounds.Top - _lastTabChuaRect.Top) / sc);
+                        _config.ClampValues();
+                        _config.Save();
+                    }
+                    Invalidate();
+                    RefreshVisibilityNow();
+                    return;
+                }
+                if (_isPressed)
+                {
+                    _isPressed = false;
+                    Invalidate();
+                    Action<IntPtr, int> handler = StatsButtonClicked;
+                    if (handler != null)
+                        handler(_currentHisHwnd, _currentHisPid);
+                }
             }
         }
 
@@ -470,26 +815,46 @@ namespace HisStats
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            Color bg = _isPressed
-                ? Color.FromArgb(7, 89, 133)
-                : (_isHovered ? Color.FromArgb(3, 105, 161) : Color.FromArgb(2, 132, 199));
+            float fontPx = Math.Max(10f, Math.Min(Height * 0.50f, 12f * _currentScale));
+            EnsureButtonFont(fontPx);
+
+            Color bg;
+            Color border;
+            Color fg;
+            string label;
+            if (_moveMode)
+            {
+                bg = Color.FromArgb(254, 243, 199);
+                border = Color.FromArgb(217, 119, 6);
+                fg = Color.FromArgb(146, 64, 14);
+                label = "→ Kéo để chuyển";
+            }
+            else
+            {
+                bg = _isPressed
+                    ? Color.FromArgb(7, 89, 133)
+                    : (_isHovered ? Color.FromArgb(3, 105, 161) : Color.FromArgb(2, 132, 199));
+                border = Color.FromArgb(3, 105, 161);
+                fg = Color.White;
+                label = _displayText;
+            }
 
             using (SolidBrush br = new SolidBrush(bg))
             {
                 g.FillRectangle(br, 0, 0, Width, Height);
             }
-            using (Pen pen = new Pen(Color.FromArgb(3, 105, 161), 1f))
+            using (Pen pen = new Pen(border, _moveMode ? 2f : 1f))
             {
                 g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             }
 
             TextRenderer.DrawText(
                 g,
-                _displayText,
-                Font,
-                new Rectangle(0, 0, Width, Height),
-                Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                label,
+                _buttonFont,
+                new Rectangle(2, 0, Math.Max(10, Width - 4), Height),
+                fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
 
         protected override void Dispose(bool disposing)
@@ -498,6 +863,9 @@ namespace HisStats
             {
                 _disposed = true;
                 _trackingActive = false;
+                try { _menuDismissTimer.Stop(); _menuDismissTimer.Dispose(); } catch { }
+                try { _editWatchTimer.Stop(); _editWatchTimer.Dispose(); } catch { }
+                try { _menu.Dispose(); } catch { }
                 try { _stopEvent.Set(); } catch { }
                 if (_trackerThread != null && _trackerThread.IsAlive && _trackerThread != Thread.CurrentThread)
                 {

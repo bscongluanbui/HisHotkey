@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using Accessibility;
 
 namespace HisQuickHistory
@@ -110,6 +112,9 @@ namespace HisQuickHistory
             public IntPtr LblApproverHwnd;
             public IntPtr PnlMoTaHwnd;
             public IntPtr BtnGhiNhanHwnd;
+            public IntPtr BtnZoomHwnd;
+            public IntPtr BtnDiUngHwnd;
+            public int HeaderTextRightOffsetLogical;
             public IntPtr RichEditorHwnd;
         }
 
@@ -455,6 +460,9 @@ namespace HisQuickHistory
             float scale = Win32Helper.GetDpiScaleForWindow(hisHwnd);
             ComputePnlRect(hisHwnd, scale, pnlMoTa != null ? pnlMoTa.Rect : new Win32Helper.RECT(), pnlMoTa != null, richEditor != null ? richEditor.Rect : new Win32Helper.RECT(), richEditor != null, out tmpPnlRect);
             ControlInfo btnGhiNhan = FindGhiNhanButton(controls, tmpPnlRect, scale);
+            ControlInfo btnZoom = FindZoomButton(controls, tmpPnlRect, scale);
+            ControlInfo btnDiUng = FindHeaderRightAnchorButton(controls, tmpPnlRect, scale);
+            int headerClearOffsetLogical = ComputeHeaderTextRightOffsetLogical(controls, tmpPnlRect, btnDiUng, scale);
 
             CachedClsScreen newCache = new CachedClsScreen
             {
@@ -479,6 +487,9 @@ namespace HisQuickHistory
                 LblApproverHwnd = (lblApprover != null) ? lblApprover.Hwnd : IntPtr.Zero,
                 PnlMoTaHwnd = (pnlMoTa != null) ? pnlMoTa.Hwnd : IntPtr.Zero,
                 BtnGhiNhanHwnd = (btnGhiNhan != null) ? btnGhiNhan.Hwnd : IntPtr.Zero,
+                BtnZoomHwnd = (btnZoom != null) ? btnZoom.Hwnd : IntPtr.Zero,
+                BtnDiUngHwnd = (btnDiUng != null) ? btnDiUng.Hwnd : IntPtr.Zero,
+                HeaderTextRightOffsetLogical = headerClearOffsetLogical,
                 RichEditorHwnd = (richEditor != null) ? richEditor.Hwnd : IntPtr.Zero
             };
 
@@ -528,22 +539,12 @@ namespace HisQuickHistory
                 return null;
 
             float scale = Win32Helper.GetDpiScaleForWindow(hisHwnd);
-            int s4 = (int)Math.Round(4 * scale);
-            int s6 = (int)Math.Round(6 * scale);
-            int s8 = (int)Math.Round(8 * scale);
-            int s12 = (int)Math.Round(12 * scale);
-            int s25 = (int)Math.Round(25 * scale);
-            int s26 = (int)Math.Round(26 * scale);
-            int s30 = (int)Math.Round(30 * scale);
-            int s60 = (int)Math.Round(60 * scale);
-            int s84 = (int)Math.Round(84 * scale);
-            int s126 = (int)Math.Round(126 * scale);
-            int s136 = (int)Math.Round(136 * scale);
-            int s150 = (int)Math.Round(150 * scale);
-            int s180 = (int)Math.Round(180 * scale);
-            int s260 = (int)Math.Round(260 * scale);
-            int s360 = (int)Math.Round(360 * scale);
-            int s410 = (int)Math.Round(410 * scale);
+            Win32Helper.RECT hisRect = new Win32Helper.RECT();
+            Win32Helper.GetWindowRect(hisHwnd, out hisRect);
+            Rectangle hisBounds = hisRect.ToRectangle();
+            Rectangle workArea = (hisBounds.Width > 0 && hisBounds.Height > 0)
+                ? Screen.FromRectangle(hisBounds).WorkingArea
+                : Rectangle.Empty;
 
             Win32Helper.RECT rawPnl = new Win32Helper.RECT();
             bool hasPnl = (c.PnlMoTaHwnd != IntPtr.Zero && Win32Helper.IsWindow(c.PnlMoTaHwnd) && Win32Helper.GetWindowRect(c.PnlMoTaHwnd, out rawPnl));
@@ -556,51 +557,30 @@ namespace HisQuickHistory
             Win32Helper.RECT ghiNhanRect = new Win32Helper.RECT();
             bool hasGhiNhan = (c.BtnGhiNhanHwnd != IntPtr.Zero && Win32Helper.IsWindow(c.BtnGhiNhanHwnd) && Win32Helper.IsWindowVisible(c.BtnGhiNhanHwnd) && Win32Helper.GetWindowRect(c.BtnGhiNhanHwnd, out ghiNhanRect));
 
-            Win32Helper.RECT barRect;
-            if (hasGhiNhan && pnlRect.Right - ghiNhanRect.Right >= s150)
-            {
-                int bx = ghiNhanRect.Right + s8;
-                int bw = Math.Min(s360, pnlRect.Right - bx - s6);
-                int bh = Math.Max(s25, Math.Min(s30, ghiNhanRect.Height));
-                barRect = new Win32Helper.RECT
-                {
-                    Left = bx,
-                    Top = ghiNhanRect.Top,
-                    Right = bx + bw,
-                    Bottom = ghiNhanRect.Top + bh
-                };
-            }
-            else
-            {
-                int bw = Math.Min(s260, Math.Max(s180, pnlRect.Width - s12));
-                int bx = pnlRect.Right - bw - s6;
-                int by = pnlRect.Top + (int)Math.Round(3 * scale);
-                barRect = new Win32Helper.RECT
-                {
-                    Left = bx,
-                    Top = by,
-                    Right = bx + bw,
-                    Bottom = by + s26
-                };
-            }
+            Win32Helper.RECT zoomRect = new Win32Helper.RECT();
+            bool hasZoom = (c.BtnZoomHwnd != IntPtr.Zero && Win32Helper.IsWindow(c.BtnZoomHwnd) && Win32Helper.IsWindowVisible(c.BtnZoomHwnd) && Win32Helper.GetWindowRect(c.BtnZoomHwnd, out zoomRect));
 
-            int cardWidth = Math.Min(s410, Math.Max(s360, pnlRect.Width * 2 / 5));
-            int cardRight = pnlRect.Right - s6;
-            int cardLeft = cardRight - cardWidth;
-            int cardTop = barRect.Bottom + s4;
-            int cardHeight = s126;
-            if (hasRich && rawRich.Top > cardTop + s60)
-            {
-                int maxBottom = rawRich.Top - s4;
-                cardHeight = Math.Max(s84, Math.Min(s136, maxBottom - cardTop));
-            }
-            Win32Helper.RECT overlayRect = new Win32Helper.RECT
-            {
-                Left = cardLeft,
-                Top = cardTop,
-                Right = cardRight,
-                Bottom = cardTop + cardHeight
-            };
+            Win32Helper.RECT diUngRect = new Win32Helper.RECT();
+            bool hasDiUng = (c.BtnDiUngHwnd != IntPtr.Zero && Win32Helper.IsWindow(c.BtnDiUngHwnd) && Win32Helper.IsWindowVisible(c.BtnDiUngHwnd) && Win32Helper.GetWindowRect(c.BtnDiUngHwnd, out diUngRect));
+
+            int headerLeftClearRight = (c.HeaderTextRightOffsetLogical > 0)
+                ? (pnlRect.Left + (int)Math.Round(c.HeaderTextRightOffsetLogical * scale))
+                : 0;
+
+            Win32Helper.RECT barRect;
+            Win32Helper.RECT overlayRect;
+            ComputeQuickHistoryLayout(
+                hisRect,
+                workArea,
+                pnlRect,
+                hasGhiNhan, ghiNhanRect,
+                hasZoom, zoomRect,
+                hasDiUng, diUngRect, headerLeftClearRight,
+                hasRich, rawRich,
+                scale,
+                cfg,
+                out barRect,
+                out overlayRect);
 
             string rawBirth = (c.LblNamSinhHwnd != IntPtr.Zero) ? (Win32Helper.GetWindowTextFast(c.LblNamSinhHwnd) ?? "").Trim() : "";
 
@@ -639,6 +619,201 @@ namespace HisQuickHistory
                 return null;
             }
             return ctx;
+        }
+
+        public static void ComputeQuickHistoryLayout(
+            Win32Helper.RECT hisRect,
+            Rectangle workArea,
+            Win32Helper.RECT pnlRect,
+            bool hasGhiNhan, Win32Helper.RECT ghiNhanRect,
+            bool hasZoom, Win32Helper.RECT zoomRect,
+            bool hasDiUng, Win32Helper.RECT diUngRect, int headerLeftClearRight,
+            bool hasRich, Win32Helper.RECT rawRich,
+            float scale,
+            HistoryConfig cfg,
+            out Win32Helper.RECT barRect,
+            out Win32Helper.RECT overlayRect)
+        {
+            float sc = (scale >= 0.75f && scale <= 4f) ? scale : 1f;
+            int s2 = (int)Math.Round(2 * sc);
+            int s3 = (int)Math.Round(3 * sc);
+            int s4 = (int)Math.Round(4 * sc);
+            int s6 = (int)Math.Round(6 * sc);
+            int s8 = (int)Math.Round(8 * sc);
+            int s22 = (int)Math.Round(22 * sc);
+            int s24 = (int)Math.Round(24 * sc);
+            int s25 = (int)Math.Round(25 * sc);
+            int s28 = (int)Math.Round(28 * sc);
+            int s60 = (int)Math.Round(60 * sc);
+            int s80 = (int)Math.Round(80 * sc);
+            int s84 = (int)Math.Round(84 * sc);
+            int s120 = (int)Math.Round(120 * sc);
+            int s125 = (int)Math.Round(125 * sc);
+            int s126 = (int)Math.Round(126 * sc);
+            int s132 = (int)Math.Round(132 * sc);
+            int s136 = (int)Math.Round(136 * sc);
+            int s186 = (int)Math.Round(186 * sc);
+            int s220 = (int)Math.Round(220 * sc);
+            int s230 = (int)Math.Round(230 * sc);
+            int s290 = (int)Math.Round(290 * sc);
+            int s390 = (int)Math.Round(390 * sc);
+            int s420 = (int)Math.Round(420 * sc);
+            int s520 = (int)Math.Round(520 * sc);
+            int s760 = (int)Math.Round(760 * sc);
+
+            Rectangle clampArea = Rectangle.Empty;
+            if (workArea.Width > 0 && workArea.Height > 0)
+            {
+                clampArea = workArea;
+            }
+            else if (hisRect.Width > 0 && hisRect.Height > 0)
+            {
+                clampArea = new Rectangle(hisRect.Left, hisRect.Top, hisRect.Width, hisRect.Height);
+            }
+
+            bool hasCustomBarPos = (cfg != null && cfg.HasCustomBarPosition);
+            bool hasCustomBarW = (cfg != null && cfg.BarCustomWidth > 0);
+            int desiredBarW = hasCustomBarW ? (int)Math.Round(cfg.BarCustomWidth * sc) : s186;
+            desiredBarW = Math.Max(s125, Math.Min(s520, desiredBarW));
+
+            int bx, by, bw, bh;
+            if (hasCustomBarPos)
+            {
+                bw = desiredBarW;
+                bh = hasGhiNhan ? Math.Max(s22, Math.Min(s28, ghiNhanRect.Height)) : s25;
+                bx = pnlRect.Right + (int)Math.Round(cfg.BarOffsetX * sc);
+                by = pnlRect.Top + (int)Math.Round(cfg.BarOffsetY * sc);
+            }
+            else if (hasGhiNhan && (pnlRect.Right - ghiNhanRect.Right) >= s132)
+            {
+                // Ultrasound layout: empty strip to the right of Button23 ("Ghi nhận")
+                bx = ghiNhanRect.Right + s8;
+                int maxAvailW = Math.Max(s125, pnlRect.Right - bx - s6);
+                bw = hasCustomBarW ? Math.Min(s520, desiredBarW) : Math.Min(s230, maxAvailW);
+                if (bx + bw > pnlRect.Right - s6)
+                    bx = Math.Max(pnlRect.Left + s6, pnlRect.Right - bw - s6);
+                bh = Math.Max(s22, Math.Min(s28, ghiNhanRect.Height));
+                by = ghiNhanRect.Top;
+            }
+            else
+            {
+                // X-Quang / CT / MRI layout (no "Ghi nhận" button inside pnlMoTa)
+                bw = desiredBarW;
+                bh = s24;
+                int minHeaderLeft = Math.Max(pnlRect.Left + s120, headerLeftClearRight > 0 ? headerLeftClearRight + s8 : 0);
+
+                if (hasZoom && (zoomRect.Top - pnlRect.Top) >= bh + s4)
+                {
+                    // Slot 1: empty top strip strictly above btnZoom
+                    bx = pnlRect.Right - bw - s6;
+                    by = pnlRect.Top + s2;
+                }
+                else if (hasDiUng && (diUngRect.Left - s8 - bw) >= minHeaderLeft)
+                {
+                    // Slot 2: dark header strip immediately to the left of "Dị ứng"
+                    bx = diUngRect.Left - bw - s8;
+                    by = pnlRect.Top - bh - s3;
+                }
+                else if (hasZoom)
+                {
+                    // Slot 3: directly below btnZoom (clear of Mẫu kết quả combo arrow & Zoom)
+                    bx = pnlRect.Right - bw - s6;
+                    by = zoomRect.Bottom + s2;
+                }
+                else
+                {
+                    // Slot 4: compact fallback at top-right of pnlMoTa
+                    bx = pnlRect.Right - bw - s6;
+                    by = pnlRect.Top + s3;
+                }
+            }
+
+            if (clampArea.Width > 0 && clampArea.Height > 0)
+            {
+                if (bw > clampArea.Width - s8) bw = Math.Max(s125, clampArea.Width - s8);
+                int minBx = clampArea.Left + s4;
+                int maxBx = Math.Max(minBx, clampArea.Right - bw - s4);
+                int minBy = clampArea.Top + s4;
+                int maxBy = Math.Max(minBy, clampArea.Bottom - bh - s4);
+                if (bx < minBx) bx = minBx;
+                if (bx > maxBx) bx = maxBx;
+                if (by < minBy) by = minBy;
+                if (by > maxBy) by = maxBy;
+            }
+
+            barRect = new Win32Helper.RECT
+            {
+                Left = bx,
+                Top = by,
+                Right = bx + bw,
+                Bottom = by + bh
+            };
+
+            bool hasCustomOverlayPos = (cfg != null && cfg.HasCustomOverlayPosition);
+            bool hasCustomOverlayW = (cfg != null && cfg.OverlayCustomWidth > 0);
+            bool hasCustomOverlayH = (cfg != null && cfg.OverlayCustomHeight > 0);
+
+            int cardWidth = hasCustomOverlayW
+                ? Math.Max(s220, Math.Min(s760, (int)Math.Round(cfg.OverlayCustomWidth * sc)))
+                : Math.Min(s390, Math.Max(s290, pnlRect.Width * 2 / 5));
+
+            int cardHeight = hasCustomOverlayH
+                ? Math.Max(s80, Math.Min(s420, (int)Math.Round(cfg.OverlayCustomHeight * sc)))
+                : s126;
+
+            int cardLeft, cardTop;
+            if (hasCustomOverlayPos)
+            {
+                cardLeft = pnlRect.Right + (int)Math.Round(cfg.OverlayOffsetX * sc);
+                cardTop = pnlRect.Top + (int)Math.Round(cfg.OverlayOffsetY * sc);
+            }
+            else
+            {
+                int cardRight = hasCustomBarPos ? barRect.Right : (pnlRect.Right - s6);
+                cardLeft = cardRight - cardWidth;
+                cardTop = barRect.Bottom + s4;
+
+                if (!hasGhiNhan && hasZoom && !hasCustomBarPos)
+                {
+                    if (cardTop < zoomRect.Bottom + s4)
+                        cardTop = zoomRect.Bottom + s4;
+                }
+
+                if (!hasCustomOverlayH && hasRich && rawRich.Top > cardTop + s60)
+                {
+                    int maxBottom = rawRich.Top - s4;
+                    cardHeight = Math.Max(s84, Math.Min(s136, maxBottom - cardTop));
+                }
+
+                if (clampArea.Height > 0 && (cardTop + cardHeight) > (clampArea.Bottom - s4))
+                {
+                    int flippedTop = barRect.Top - cardHeight - s4;
+                    if (flippedTop >= clampArea.Top + s4)
+                        cardTop = flippedTop;
+                }
+            }
+
+            if (clampArea.Width > 0 && clampArea.Height > 0)
+            {
+                if (cardWidth > clampArea.Width - s8) cardWidth = Math.Max(s220, clampArea.Width - s8);
+                if (cardHeight > clampArea.Height - s8) cardHeight = Math.Max(s80, clampArea.Height - s8);
+                int minCx = clampArea.Left + s4;
+                int maxCx = Math.Max(minCx, clampArea.Right - cardWidth - s4);
+                int minCy = clampArea.Top + s4;
+                int maxCy = Math.Max(minCy, clampArea.Bottom - cardHeight - s4);
+                if (cardLeft < minCx) cardLeft = minCx;
+                if (cardLeft > maxCx) cardLeft = maxCx;
+                if (cardTop < minCy) cardTop = minCy;
+                if (cardTop > maxCy) cardTop = maxCy;
+            }
+
+            overlayRect = new Win32Helper.RECT
+            {
+                Left = cardLeft,
+                Top = cardTop,
+                Right = cardLeft + cardWidth,
+                Bottom = cardTop + cardHeight
+            };
         }
 
         private static void ComputePnlRect(IntPtr hisHwnd, float scale, Win32Helper.RECT rawPnl, bool hasPnl, Win32Helper.RECT rawRich, bool hasRich, out Win32Helper.RECT pnlRect)
@@ -698,6 +873,76 @@ namespace HisQuickHistory
                 }
             }
             return null;
+        }
+
+        private static ControlInfo FindZoomButton(List<ControlInfo> controls, Win32Helper.RECT pnlRect, float scale)
+        {
+            int s10 = (int)Math.Round(10 * scale);
+            int s160 = (int)Math.Round(160 * scale);
+            for (int i = 0; i < controls.Count; i++)
+            {
+                ControlInfo c = controls[i];
+                if (!c.Visible || c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                if (c.Rect.Width <= 0 || c.Rect.Height <= 0)
+                    continue;
+                if (c.Rect.Left < pnlRect.Left - s10 || c.Rect.Right > pnlRect.Right + s10 ||
+                    c.Rect.Top < pnlRect.Top - s10 || c.Rect.Top > pnlRect.Top + s160)
+                    continue;
+                string tx = ModalityClassifier.NormalizeText(c.Text);
+                if (string.Equals(c.ControlName, "btnZoom", StringComparison.OrdinalIgnoreCase) || tx == "zoom")
+                {
+                    return c;
+                }
+            }
+            return null;
+        }
+
+        private static ControlInfo FindHeaderRightAnchorButton(List<ControlInfo> controls, Win32Helper.RECT pnlRect, float scale)
+        {
+            int s6 = (int)Math.Round(6 * scale);
+            int s60 = (int)Math.Round(60 * scale);
+            int midX = pnlRect.Left + pnlRect.Width / 2;
+            ControlInfo leftmost = null;
+
+            for (int i = 0; i < controls.Count; i++)
+            {
+                ControlInfo c = controls[i];
+                if (!c.Visible || c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                if (c.Rect.Width <= 0 || c.Rect.Height <= 0)
+                    continue;
+                if (c.Rect.Left < midX || c.Rect.Top < pnlRect.Top - s60 || c.Rect.Top > pnlRect.Top + s6)
+                    continue;
+                string tx = ModalityClassifier.NormalizeText(c.Text);
+                if (tx.IndexOf("di ung", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (leftmost == null || c.Rect.Left < leftmost.Rect.Left)
+                        leftmost = c;
+                }
+            }
+            return leftmost;
+        }
+
+        private static int ComputeHeaderTextRightOffsetLogical(List<ControlInfo> controls, Win32Helper.RECT pnlRect, ControlInfo btnDiUng, float scale)
+        {
+            if (btnDiUng == null || scale <= 0.1f) return 0;
+            int s34 = (int)Math.Round(34 * scale);
+            int maxRight = 0;
+            for (int i = 0; i < controls.Count; i++)
+            {
+                ControlInfo c = controls[i];
+                if (!c.Visible || c.Hwnd == btnDiUng.Hwnd) continue;
+                if (string.IsNullOrWhiteSpace(c.Text)) continue;
+                if (c.Rect.Width <= 0 || c.Rect.Height <= 0) continue;
+                if (c.Rect.Bottom <= pnlRect.Top - s34 || c.Rect.Top >= pnlRect.Top) continue;
+                if (c.Rect.Right > btnDiUng.Rect.Left) continue;
+                if (c.Rect.Left < pnlRect.Left) continue;
+                if (c.Rect.Right > maxRight)
+                    maxRight = c.Rect.Right;
+            }
+            if (maxRight <= pnlRect.Left) return 0;
+            return (int)Math.Round((maxRight - pnlRect.Left) / scale);
         }
 
         private static ControlInfo FindChildRichEdit(List<ControlInfo> controls, ControlInfo container)

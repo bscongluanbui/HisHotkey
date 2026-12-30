@@ -202,6 +202,7 @@ namespace HisQuickHistory
 
             float scale = Win32Helper.GetDpiScaleForWindow(hisHwnd != IntPtr.Zero ? hisHwnd : Handle);
             int w = Math.Max(anchorBarRect.Width, (int)Math.Round(520 * scale));
+            w = Math.Min(w, Math.Max((int)Math.Round(220 * scale), wa.Width - (int)Math.Round(12 * scale)));
             int hdrH = (int)Math.Round(32 * scale);
 
             int itemCount = _showAll
@@ -216,10 +217,18 @@ namespace HisQuickHistory
             int maxH = (int)Math.Round(320 * scale);
             int h = Math.Max(minH, Math.Min(maxH, hdrH + contentH + (int)Math.Round(4 * scale)));
 
-            int x = Math.Min(wa.Right - w - (int)Math.Round(6 * scale), Math.Max(wa.Left + (int)Math.Round(6 * scale), anchorBarRect.Right - w));
-            int y = anchorBarRect.Bottom + (int)Math.Round(3 * scale);
-            if (y + h > wa.Bottom - (int)Math.Round(6 * scale))
-                y = Math.Max(wa.Top + (int)Math.Round(6 * scale), wa.Bottom - h - (int)Math.Round(6 * scale));
+            int gap = (int)Math.Round(3 * scale);
+            int pad = (int)Math.Round(6 * scale);
+            int x = Math.Min(wa.Right - w - pad, Math.Max(wa.Left + pad, anchorBarRect.Right - w));
+            int y = anchorBarRect.Bottom + gap;
+            if (y + h > wa.Bottom - pad)
+            {
+                int aboveY = anchorBarRect.Top - h - gap;
+                if (aboveY >= wa.Top + pad)
+                    y = aboveY;
+                else
+                    y = Math.Max(wa.Top + pad, wa.Bottom - h - pad);
+            }
 
             if (!IsHandleCreated)
                 CreateHandle();

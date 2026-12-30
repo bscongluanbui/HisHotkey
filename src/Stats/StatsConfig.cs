@@ -18,6 +18,11 @@ namespace HisStats
         public string LastExcelPath { get; set; }
         public string ExportTempFolder { get; set; }
 
+        // Custom floating button offset stored in DPI-independent (96-DPI logical) pixels relative to (tabChuaRect.Right, tabChuaRect.Top)
+        public bool HasCustomButtonPosition { get; set; }
+        public int ButtonOffsetX { get; set; }
+        public int ButtonOffsetY { get; set; }
+
         public StatsConfig()
         {
             ShowFloatingButton = true;
@@ -27,6 +32,26 @@ namespace HisStats
             StartMinimizedToTray = false;
             LastExcelPath = "";
             ExportTempFolder = "";
+            HasCustomButtonPosition = false;
+            ButtonOffsetX = 0;
+            ButtonOffsetY = 0;
+        }
+
+        public void ClampValues()
+        {
+            if (LastExcelPath == null) LastExcelPath = "";
+            if (ExportTempFolder == null) ExportTempFolder = "";
+            if (ButtonOffsetX < -1200) ButtonOffsetX = -1200;
+            if (ButtonOffsetX > 2000) ButtonOffsetX = 2000;
+            if (ButtonOffsetY < -400) ButtonOffsetY = -400;
+            if (ButtonOffsetY > 1000) ButtonOffsetY = 1000;
+        }
+
+        public void ResetCustomButtonPosition()
+        {
+            HasCustomButtonPosition = false;
+            ButtonOffsetX = 0;
+            ButtonOffsetY = 0;
         }
 
         public static string ConfigPath
@@ -69,8 +94,7 @@ namespace HisStats
                     StatsConfig cfg = ser.Deserialize<StatsConfig>(json);
                     if (cfg != null)
                     {
-                        if (cfg.LastExcelPath == null) cfg.LastExcelPath = "";
-                        if (cfg.ExportTempFolder == null) cfg.ExportTempFolder = "";
+                        cfg.ClampValues();
                         return cfg;
                     }
                 }
@@ -87,6 +111,7 @@ namespace HisStats
             {
                 try
                 {
+                    ClampValues();
                     JavaScriptSerializer ser = new JavaScriptSerializer();
                     string raw = ser.Serialize(this);
                     string formatted = FormatJson(raw);

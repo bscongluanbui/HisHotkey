@@ -25,6 +25,30 @@ namespace HisQuickHistory
         private bool _copiedFlash = false;
         private System.Windows.Forms.Timer _copyTimer;
         private Point _lastScreenPos;
+        private float _targetDpi = 96f;
+
+        // Right-click menu & interactive move/resize state
+        private readonly ContextMenuStrip _menu;
+        private readonly System.Windows.Forms.Timer _menuDismissTimer;
+        private readonly System.Windows.Forms.Timer _editWatchTimer;
+        private readonly ToolStripMenuItem _miMove;
+        private readonly ToolStripMenuItem _miResize;
+        private readonly ToolStripMenuItem _miResetLayout;
+        private readonly ToolStripMenuItem _miTransparent;
+        private readonly ToolStripMenuItem _miFrosted;
+        private readonly ToolStripMenuItem _miSolid;
+        private readonly ToolStripMenuItem _miCopy;
+        private DateTime _menuOpenedUtc = DateTime.MinValue;
+        private DateTime _editStartedUtc = DateTime.MinValue;
+        private DateTime _lastResizeRenderUtc = DateTime.MinValue;
+        private volatile FloatingEditMode _editMode = FloatingEditMode.None;
+        private volatile bool _isDragging = false;
+        private bool _dragMoved = false;
+        private bool _suppressNextClick = false;
+        private int _resizeEdge = 0; // 1=left, 2=right, 3=bottom, 4=bottom-right corner
+        private Point _dragStartMouse;
+        private Rectangle _dragStartBounds;
+        private Rectangle _preEditBounds;
 
         // Cached hit rectangles (client coords)
         private Rectangle _btnPrevRc;
@@ -66,12 +90,22 @@ namespace HisQuickHistory
         public event Action ToggleAllRequested;
         public event Action<CdhaRecord> OpenDetailRequested;
         public event Action CloseRequested;
+        public event Action MenuVisibilityChanged;
+        public event Action EditStateChanged;
+        public event Action<Rectangle, bool, bool> LayoutCommitted;
+        public event Action ResetLayoutRequested;
+        public event Action<OverlayBackdropStyle> BackdropStyleSelected;
 
         public bool IsShowing { get { return _showing; } }
+        public bool IsMenuVisible { get { return _menu != null && _menu.Visible; } }
+        public IntPtr MenuHandle { get { return (_menu != null && _menu.IsHandleCreated) ? _menu.Handle : IntPtr.Zero; } }
+        public FloatingEditMode EditMode { get { return _editMode; } }
+        public bool IsInteracting { get { return _editMode != FloatingEditMode.None || _isDragging; } }
 
         public TransparentConclusionOverlay(HistoryConfig config)
         {
             _config = config;
+            _targetDpi = Win32Helper.GetSystemDpiScale() * 96f;
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -88,6 +122,290 @@ namespace HisQuickHistory
                 _copiedFlash = false;
                 if (_showing) RenderLayered();
             };
+
+            _menu = new ContextMenuStrip();
+            _menu.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+            _menuDismissTimer = new System.Windows.Forms.Timer();
+            _menuDismissTimer.Interval = 40;
+            _menuDismissTimer.Tick += OnMenuDismissTick;
+
+            _editWatchTimer = new System.Windows.Forms.Timer();
+            _editWatchTimer.Interval = 40;
+            _editWatchTimer.Tick += OnEditWatchTick;
+
+            _menu.Opened += delegate
+            {
+                _menuOpenedUtc = DateTime.UtcNow;
+                Win32Helper.GetAsyncKeyState(Win32Helper.VK_LBUTTON);
+                Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON);
+                Win32Helper.GetAsyncKeyState(Win32Helper.VK_ESCAPE);
+                _menuDismissTimer.Start();
+                Action h = MenuVisibilityChanged;
+                if (h != null) h();
+            };
+            _menu.Closed += delegate
+            {
+                _menuDismissTimer.Stop();
+                Action h = MenuVisibilityChanged;
+                if (h != null) h();
+            };
+
+            _miMove = new ToolStripMenuItem("→ Di chuyển vị trí ô bệnh sử");
+            _miMove.Click += delegate { BeginMoveMode(); };
+            _miResize = new ToolStripMenuItem("↔ Điều chỉnh độ rộng / kích thước");
+            _miResize.Click += delegate { BeginResizeWidthMode(); };
+            _miResetLayout = new ToolStripMenuItem("↺ Đặt lại vị trí && kích thước mặc định");
+            _miResetLayout.Click += delegate
+            {
+                CancelEditMode();
+                Action h = ResetLayoutRequested;
+                if (h != null) h();
+            };
+
+            _miTransparent = new ToolStripMenuItem("Nền: Trong suốt");
+            _miTransparent.Click += delegate { RaiseBackdrop(OverlayBackdropStyle.Transparent); };
+            _miFrosted = new ToolStripMenuItem("Nền: Kính mờ");
+            _miFrosted.Click += delegate { RaiseBackdrop(OverlayBackdropStyle.FrostedGlass); };
+            _miSolid = new ToolStripMenuItem("Nền: Đặc (rõ nét)");
+            _miSolid.Click += delegate { RaiseBackdrop(OverlayBackdropStyle.Solid); };
+
+            _miCopy = new ToolStripMenuItem("» Copy kết luận");
+            _miCopy.Click += delegate { CopyCurrentConclusion(); };
+
+            ToolStripMenuItem miClose = new ToolStripMenuItem("− Thu gọn ô kết luận");
+            miClose.Click += delegate
+            {
+                CancelEditMode();
+                Action h = CloseRequested;
+                if (h != null) h();
+            };
+
+            _menu.Items.Add(_miMove);
+            _menu.Items.Add(_miResize);
+            _menu.Items.Add(_miResetLayout);
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(_miTransparent);
+            _menu.Items.Add(_miFrosted);
+            _menu.Items.Add(_miSolid);
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(_miCopy);
+            _menu.Items.Add(miClose);
+        }
+
+        private void RaiseBackdrop(OverlayBackdropStyle style)
+        {
+            Action<OverlayBackdropStyle> h = BackdropStyleSelected;
+            if (h != null) h(style);
+        }
+
+        private void CopyCurrentConclusion()
+        {
+            if (_record == null || string.IsNullOrEmpty(_record.Conclusion)) return;
+            try
+            {
+                Clipboard.SetText(_record.Conclusion);
+                _copiedFlash = true;
+                _copyTimer.Stop();
+                _copyTimer.Start();
+                if (_showing) RenderLayered();
+            }
+            catch { }
+        }
+
+        public void CloseMenu()
+        {
+            if (_menu != null && _menu.Visible)
+            {
+                _menuDismissTimer.Stop();
+                _menu.Close(ToolStripDropDownCloseReason.AppClicked);
+            }
+        }
+
+        private void ShowContextMenuAt(Point clientPt)
+        {
+            _miMove.Checked = (_editMode == FloatingEditMode.Move);
+            _miResize.Checked = (_editMode == FloatingEditMode.ResizeWidth);
+            _miResetLayout.Enabled = (_config.HasCustomOverlayPosition || _config.OverlayCustomWidth > 0 || _config.OverlayCustomHeight > 0);
+            _miTransparent.Checked = (_config.BackdropStyle == OverlayBackdropStyle.Transparent);
+            _miFrosted.Checked = (_config.BackdropStyle == OverlayBackdropStyle.FrostedGlass);
+            _miSolid.Checked = (_config.BackdropStyle == OverlayBackdropStyle.Solid);
+            _miCopy.Enabled = (_record != null && !string.IsNullOrEmpty(_record.Conclusion));
+
+            Win32Helper.GetAsyncKeyState(Win32Helper.VK_LBUTTON);
+            Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON);
+            Win32Helper.GetAsyncKeyState(Win32Helper.VK_ESCAPE);
+            _menu.Show(this, clientPt);
+            if (_menu.IsHandleCreated)
+                Win32Helper.SetForegroundWindow(_menu.Handle);
+        }
+
+        private void OnMenuDismissTick(object sender, EventArgs e)
+        {
+            if (!_menu.Visible)
+            {
+                _menuDismissTimer.Stop();
+                return;
+            }
+            if ((Win32Helper.GetAsyncKeyState(Win32Helper.VK_ESCAPE) & 0x8001) != 0)
+            {
+                _menu.Close(ToolStripDropDownCloseReason.Keyboard);
+                return;
+            }
+            if ((DateTime.UtcNow - _menuOpenedUtc).TotalMilliseconds < 150)
+            {
+                Win32Helper.GetAsyncKeyState(Win32Helper.VK_LBUTTON);
+                Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON);
+                return;
+            }
+            bool clicked = ((Win32Helper.GetAsyncKeyState(Win32Helper.VK_LBUTTON) | Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON)) & 0x8001) != 0;
+            if (clicked && !_menu.Bounds.Contains(Cursor.Position))
+            {
+                _menu.Close(ToolStripDropDownCloseReason.AppClicked);
+            }
+        }
+
+        public void BeginMoveMode()
+        {
+            CloseMenu();
+            _preEditBounds = new Rectangle(_lastScreenPos.X, _lastScreenPos.Y, Width, Height);
+            if (!IsHandleCreated) CreateHandle();
+            if (_preEditBounds.Width <= 0 || _preEditBounds.Height <= 0)
+                _preEditBounds = Bounds;
+            else
+                _lastScreenPos = new Point(_preEditBounds.X, _preEditBounds.Y);
+
+            _editMode = FloatingEditMode.Move;
+            _isDragging = false;
+            _dragMoved = false;
+            _editStartedUtc = DateTime.UtcNow;
+            Cursor = Cursors.SizeAll;
+            Win32Helper.GetAsyncKeyState(Win32Helper.VK_LBUTTON);
+            Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON);
+            Win32Helper.GetAsyncKeyState(Win32Helper.VK_ESCAPE);
+            Win32Helper.GetAsyncKeyState(0x0D);
+            _editWatchTimer.Start();
+            if (_showing) RenderLayered();
+            Action h = EditStateChanged;
+            if (h != null) h();
+        }
+
+        public void BeginResizeWidthMode()
+        {
+            CloseMenu();
+            _preEditBounds = new Rectangle(_lastScreenPos.X, _lastScreenPos.Y, Width, Height);
+            if (!IsHandleCreated) CreateHandle();
+            if (_preEditBounds.Width <= 0 || _preEditBounds.Height <= 0)
+                _preEditBounds = Bounds;
+            else
+                _lastScreenPos = new Point(_preEditBounds.X, _preEditBounds.Y);
+
+            _editMode = FloatingEditMode.ResizeWidth;
+            _isDragging = false;
+            _dragMoved = false;
+            _resizeEdge = 0;
+            _editStartedUtc = DateTime.UtcNow;
+            Cursor = Cursors.SizeWE;
+            Win32Helper.GetAsyncKeyState(Win32Helper.VK_LBUTTON);
+            Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON);
+            Win32Helper.GetAsyncKeyState(Win32Helper.VK_ESCAPE);
+            Win32Helper.GetAsyncKeyState(0x0D);
+            _editWatchTimer.Start();
+            if (_showing) RenderLayered();
+            Action h = EditStateChanged;
+            if (h != null) h();
+        }
+
+        public void CancelEditMode()
+        {
+            if (_editMode == FloatingEditMode.None && !_isDragging)
+                return;
+            Capture = false;
+            _isDragging = false;
+            _dragMoved = false;
+            _editMode = FloatingEditMode.None;
+            _resizeEdge = 0;
+            _editWatchTimer.Stop();
+            Cursor = Cursors.Default;
+            if (IsHandleCreated && _preEditBounds.Width > 0 && _preEditBounds.Height > 0 && _showing)
+            {
+                _lastScreenPos = new Point(_preEditBounds.X, _preEditBounds.Y);
+                if (Width != _preEditBounds.Width || Height != _preEditBounds.Height)
+                    Size = new Size(_preEditBounds.Width, _preEditBounds.Height);
+                RenderLayered();
+            }
+            Action h = EditStateChanged;
+            if (h != null) h();
+        }
+
+        private void CommitAndExitEditMode(Rectangle finalBounds, bool moved, bool resized)
+        {
+            Capture = false;
+            _isDragging = false;
+            _dragMoved = false;
+            _editMode = FloatingEditMode.None;
+            _resizeEdge = 0;
+            _editWatchTimer.Stop();
+            Cursor = Cursors.Default;
+            _lastScreenPos = new Point(finalBounds.X, finalBounds.Y);
+            if (_showing) RenderLayered();
+
+            Action hEdit = EditStateChanged;
+            if (hEdit != null) hEdit();
+
+            if (moved || resized)
+            {
+                Action<Rectangle, bool, bool> hCommit = LayoutCommitted;
+                if (hCommit != null) hCommit(finalBounds, moved, resized);
+            }
+        }
+
+        private void OnEditWatchTick(object sender, EventArgs e)
+        {
+            if (_editMode == FloatingEditMode.None)
+            {
+                _editWatchTimer.Stop();
+                return;
+            }
+            if ((Win32Helper.GetAsyncKeyState(Win32Helper.VK_ESCAPE) & 0x8001) != 0)
+            {
+                CancelEditMode();
+                return;
+            }
+            if (_isDragging) return;
+            if ((DateTime.UtcNow - _editStartedUtc).TotalMilliseconds < 200)
+            {
+                Win32Helper.GetAsyncKeyState(Win32Helper.VK_LBUTTON);
+                Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON);
+                Win32Helper.GetAsyncKeyState(0x0D);
+                return;
+            }
+
+            Rectangle curBounds = new Rectangle(_lastScreenPos.X, _lastScreenPos.Y, Width, Height);
+            if (_editMode == FloatingEditMode.ResizeWidth)
+            {
+                if ((Win32Helper.GetAsyncKeyState(0x0D) & 0x8001) != 0)
+                {
+                    bool moved = (curBounds.Left != _preEditBounds.Left || curBounds.Top != _preEditBounds.Top);
+                    bool resized = (curBounds.Width != _preEditBounds.Width || curBounds.Height != _preEditBounds.Height);
+                    CommitAndExitEditMode(curBounds, moved, resized);
+                    return;
+                }
+                bool clicked = ((Win32Helper.GetAsyncKeyState(Win32Helper.VK_LBUTTON) | Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON)) & 0x8001) != 0;
+                if (clicked && !curBounds.Contains(Cursor.Position))
+                {
+                    bool moved = (curBounds.Left != _preEditBounds.Left || curBounds.Top != _preEditBounds.Top);
+                    bool resized = (curBounds.Width != _preEditBounds.Width || curBounds.Height != _preEditBounds.Height);
+                    CommitAndExitEditMode(curBounds, moved, resized);
+                }
+            }
+            else if (_editMode == FloatingEditMode.Move)
+            {
+                bool rClicked = (Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON) & 0x8001) != 0;
+                if (rClicked && !curBounds.Contains(Cursor.Position))
+                {
+                    CancelEditMode();
+                }
+            }
         }
 
         protected override CreateParams CreateParams
@@ -143,8 +461,16 @@ namespace HisQuickHistory
                 return;
             }
 
+            if (_editMode != FloatingEditMode.None || _isDragging)
+                return;
+
             if (!IsHandleCreated)
                 CreateHandle();
+
+            float targetDpi = Win32Helper.GetMonitorDpiForWindow(hisHwnd != IntPtr.Zero ? hisHwnd : Handle);
+            if (targetDpi < 72f) targetDpi = Win32Helper.GetSystemDpiScale() * 96f;
+            bool changedDpi = Math.Abs(targetDpi - _targetDpi) > 2f;
+            _targetDpi = targetDpi;
 
             bool changedSize = (Width != targetRect.Width || Height != targetRect.Height);
             bool changedPos = (_lastScreenPos.X != targetRect.X || _lastScreenPos.Y != targetRect.Y);
@@ -156,7 +482,7 @@ namespace HisQuickHistory
                 _scrollOffset = 0;
             }
 
-            if (!_showing || changedSize || changedPos || !Win32Helper.IsWindowVisible(Handle))
+            if (!_showing || changedSize || changedPos || changedDpi || !Win32Helper.IsWindowVisible(Handle))
             {
                 RenderLayered();
                 Win32Helper.SetWindowPos(
@@ -184,6 +510,18 @@ namespace HisQuickHistory
 
         public void HideOverlay()
         {
+            _editWatchTimer.Stop();
+            if (_editMode != FloatingEditMode.None || _isDragging)
+            {
+                Capture = false;
+                _isDragging = false;
+                _dragMoved = false;
+                _editMode = FloatingEditMode.None;
+                _resizeEdge = 0;
+                Cursor = Cursors.Default;
+                Action h = EditStateChanged;
+                if (h != null) h();
+            }
             if (_showing || (IsHandleCreated && Win32Helper.IsWindowVisible(Handle)))
             {
                 Win32Helper.ShowWindow(Handle, Win32Helper.SW_HIDE);
@@ -196,7 +534,12 @@ namespace HisQuickHistory
 
         private float CurrentDpi
         {
-            get { return IsHandleCreated ? Win32Helper.GetMonitorDpiForWindow(Handle) : (Win32Helper.GetSystemDpiScale() * 96f); }
+            get
+            {
+                if (_targetDpi >= 72f && _targetDpi <= 480f)
+                    return _targetDpi;
+                return IsHandleCreated ? Win32Helper.GetMonitorDpiForWindow(Handle) : (Win32Helper.GetSystemDpiScale() * 96f);
+            }
         }
 
         private void RenderLayered()
@@ -480,6 +823,52 @@ namespace HisQuickHistory
                         DrawCrispTextF(g, string.IsNullOrEmpty(emptyText) ? "Chưa có lịch sử CLS tương ứng." : emptyText, _fEmpty, _bodyRc, Color.FromArgb(51, 65, 85), useTextHalo, sf);
                     }
                 }
+
+                // Edit mode overlays (Move / Resize Width & Height)
+                if (_editMode == FloatingEditMode.Move)
+                {
+                    Rectangle bannerRc = new Rectangle(cardInset, cardInset, cardRect.Width, S(22, scale));
+                    using (SolidBrush tint = new SolidBrush(Color.FromArgb(242, 255, 251, 235)))
+                        g.FillRectangle(tint, bannerRc);
+                    using (SolidBrush bodyTint = new SolidBrush(Color.FromArgb(45, 254, 243, 199)))
+                        g.FillRectangle(bodyTint, cardInset, bannerRc.Bottom, cardRect.Width, Math.Max(0, cardRect.Height - bannerRc.Height));
+                    using (Pen pen = new Pen(Color.FromArgb(255, 217, 119, 6), Math.Max(2f, 2.2f * scale)))
+                        g.DrawRectangle(pen, cardInset + 1, cardInset + 1, Math.Max(1, cardRect.Width - 2), Math.Max(1, cardRect.Height - 2));
+                    DrawCrispText(g, "→ Kéo chuột trái để di chuyển ô kết luận • ESC hủy", _fFooterBold, bannerRc, Color.FromArgb(146, 64, 14), false, StringAlignment.Center, StringAlignment.Center, true);
+                }
+                else if (_editMode == FloatingEditMode.ResizeWidth)
+                {
+                    int gripW = Math.Max(5, S(6, scale));
+                    int gripH = Math.Max(5, S(6, scale));
+                    using (SolidBrush bodyTint = new SolidBrush(Color.FromArgb(38, 224, 242, 254)))
+                        g.FillRectangle(bodyTint, cardRect);
+                    using (SolidBrush gripBr = new SolidBrush(Color.FromArgb(245, 2, 132, 199)))
+                    {
+                        g.FillRectangle(gripBr, cardInset, cardInset, gripW, cardRect.Height);
+                        g.FillRectangle(gripBr, width - cardInset - gripW, cardInset, gripW, cardRect.Height);
+                        g.FillRectangle(gripBr, cardInset, height - cardInset - gripH, cardRect.Width, gripH);
+                    }
+                    using (Pen pen = new Pen(Color.FromArgb(255, 2, 132, 199), Math.Max(2f, 2.2f * scale)))
+                        g.DrawRectangle(pen, cardInset + 1, cardInset + 1, Math.Max(1, cardRect.Width - 2), Math.Max(1, cardRect.Height - 2));
+
+                    // Bottom-right corner diagonal grip
+                    using (Pen wPen = new Pen(Color.White, Math.Max(1f, scale)))
+                    {
+                        int cr = width - cardInset - S(3, scale);
+                        int cb = height - cardInset - S(3, scale);
+                        g.DrawLine(wPen, cr - S(8, scale), cb, cr, cb - S(8, scale));
+                        g.DrawLine(wPen, cr - S(4, scale), cb, cr, cb - S(4, scale));
+                    }
+
+                    int logW = (int)Math.Round(width / Math.Max(0.75f, scale));
+                    int logH = (int)Math.Round(height / Math.Max(0.75f, scale));
+                    string dimTxt = "↔ " + logW + " × " + logH + " px • Kéo mép trái / phải / dưới (ESC hủy)";
+                    Rectangle badgeRc = new Rectangle(gripW + S(4, scale), cardInset + S(2, scale), Math.Max(20, width - gripW * 2 - S(8, scale)), S(20, scale));
+                    using (GraphicsPath bp = CreateRoundRect(badgeRc, S(4, scale)))
+                    using (SolidBrush bb = new SolidBrush(Color.FromArgb(238, 3, 105, 161)))
+                        g.FillPath(bb, bp);
+                    DrawCrispText(g, dimTxt, _fFooterBold, badgeRc, Color.White, false, StringAlignment.Center, StringAlignment.Center, true);
+                }
             }
             return bmp;
         }
@@ -596,9 +985,24 @@ namespace HisQuickHistory
             base.WndProc(ref m);
         }
 
+        private int HitResizeEdge(Point p)
+        {
+            float scale = CurrentDpi / 96f;
+            int bBand = Math.Max(14, S(16, scale));
+            int cornerBand = Math.Max(22, S(24, scale));
+            if (p.X >= Width - cornerBand && p.Y >= Height - cornerBand)
+                return 4; // bottom-right
+            if (p.Y >= Height - bBand)
+                return 3; // bottom
+            if (p.X <= Math.Max(S(24, scale), Width / 3))
+                return 1; // left
+            return 2; // right
+        }
+
         protected override void OnMouseEnter(EventArgs e)
         {
             base.OnMouseEnter(e);
+            if (_editMode != FloatingEditMode.None) return;
             if (!_isHovered)
             {
                 _isHovered = true;
@@ -609,6 +1013,7 @@ namespace HisQuickHistory
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            if (_editMode != FloatingEditMode.None || _isDragging) return;
             if (_isHovered || _hoverBtn != 0)
             {
                 _isHovered = false;
@@ -617,9 +1022,127 @@ namespace HisQuickHistory
             }
         }
 
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Right)
+            {
+                if (_editMode != FloatingEditMode.None)
+                {
+                    CancelEditMode();
+                    return;
+                }
+                ShowContextMenuAt(e.Location);
+                return;
+            }
+            if (e.Button == MouseButtons.Left)
+            {
+                if (_editMode == FloatingEditMode.Move)
+                {
+                    _isDragging = true;
+                    _dragMoved = false;
+                    _dragStartMouse = Cursor.Position;
+                    _dragStartBounds = new Rectangle(_lastScreenPos.X, _lastScreenPos.Y, Width, Height);
+                    Capture = true;
+                    return;
+                }
+                if (_editMode == FloatingEditMode.ResizeWidth)
+                {
+                    _resizeEdge = HitResizeEdge(e.Location);
+                    _isDragging = true;
+                    _dragMoved = false;
+                    _dragStartMouse = Cursor.Position;
+                    _dragStartBounds = new Rectangle(_lastScreenPos.X, _lastScreenPos.Y, Width, Height);
+                    Capture = true;
+                    return;
+                }
+            }
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (_editMode == FloatingEditMode.Move)
+            {
+                Cursor = Cursors.SizeAll;
+                if (_isDragging)
+                {
+                    Point cur = Cursor.Position;
+                    int nx = _dragStartBounds.X + (cur.X - _dragStartMouse.X);
+                    int ny = _dragStartBounds.Y + (cur.Y - _dragStartMouse.Y);
+                    Rectangle wa = Screen.FromPoint(cur).WorkingArea;
+                    nx = Math.Max(wa.Left + 2, Math.Min(wa.Right - Width - 2, nx));
+                    ny = Math.Max(wa.Top + 2, Math.Min(wa.Bottom - Height - 2, ny));
+                    _lastScreenPos = new Point(nx, ny);
+                    Win32Helper.SetWindowPos(Handle, Win32Helper.HWND_TOPMOST, nx, ny, Width, Height, Win32Helper.SWP_NOACTIVATE | Win32Helper.SWP_NOSIZE);
+                }
+                return;
+            }
+
+            if (_editMode == FloatingEditMode.ResizeWidth)
+            {
+                if (!_isDragging)
+                {
+                    int edge = HitResizeEdge(e.Location);
+                    Cursor = (edge == 4) ? Cursors.SizeNWSE : (edge == 3 ? Cursors.SizeNS : Cursors.SizeWE);
+                    return;
+                }
+
+                Point cur = Cursor.Position;
+                int dx = cur.X - _dragStartMouse.X;
+                int dy = cur.Y - _dragStartMouse.Y;
+                if (Math.Abs(dx) >= 3 || Math.Abs(dy) >= 3) _dragMoved = true;
+
+                float scale = CurrentDpi / 96f;
+                Rectangle wa = Screen.FromRectangle(_dragStartBounds).WorkingArea;
+                int minW = S(220, scale);
+                int maxW = Math.Min(S(760, scale), Math.Max(minW, wa.Width - S(8, scale)));
+                int minH = S(80, scale);
+                int maxH = Math.Min(S(420, scale), Math.Max(minH, wa.Height - S(8, scale)));
+
+                int newX = _dragStartBounds.Left;
+                int newY = _dragStartBounds.Top;
+                int newW = _dragStartBounds.Width;
+                int newH = _dragStartBounds.Height;
+
+                if (_resizeEdge == 1)
+                {
+                    newW = Math.Max(minW, Math.Min(maxW, _dragStartBounds.Width - dx));
+                    newX = _dragStartBounds.Right - newW;
+                    if (newX < wa.Left + 2)
+                    {
+                        newX = wa.Left + 2;
+                        newW = Math.Max(minW, Math.Min(maxW, _dragStartBounds.Right - newX));
+                    }
+                }
+                else if (_resizeEdge == 2 || _resizeEdge == 4)
+                {
+                    newW = Math.Max(minW, Math.Min(maxW, _dragStartBounds.Width + dx));
+                    if (newX + newW > wa.Right - 2)
+                        newW = Math.Max(minW, wa.Right - 2 - newX);
+                }
+
+                if (_resizeEdge == 3 || _resizeEdge == 4)
+                {
+                    newH = Math.Max(minH, Math.Min(maxH, _dragStartBounds.Height + dy));
+                    if (newY + newH > wa.Bottom - 2)
+                        newH = Math.Max(minH, wa.Bottom - 2 - newY);
+                }
+
+                if (newX != _lastScreenPos.X || newY != _lastScreenPos.Y || newW != Width || newH != Height)
+                {
+                    _lastScreenPos = new Point(newX, newY);
+                    if (newW != Width || newH != Height)
+                        Size = new Size(newW, newH);
+                    if ((DateTime.UtcNow - _lastResizeRenderUtc).TotalMilliseconds >= 22)
+                    {
+                        _lastResizeRenderUtc = DateTime.UtcNow;
+                        RenderLayered();
+                    }
+                }
+                return;
+            }
+
             int hit = HitButton(e.Location);
             bool need = false;
             if (!_isHovered) { _isHovered = true; need = true; }
@@ -628,9 +1151,45 @@ namespace HisQuickHistory
             if (need) RenderLayered();
         }
 
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left)
+            {
+                if (_editMode == FloatingEditMode.Move && _isDragging)
+                {
+                    _suppressNextClick = true;
+                    CommitAndExitEditMode(new Rectangle(_lastScreenPos.X, _lastScreenPos.Y, Width, Height), true, false);
+                    return;
+                }
+                if (_editMode == FloatingEditMode.ResizeWidth && _isDragging)
+                {
+                    Capture = false;
+                    _isDragging = false;
+                    _suppressNextClick = true;
+                    if (_dragMoved)
+                    {
+                        bool movedLeft = (_resizeEdge == 1);
+                        CommitAndExitEditMode(new Rectangle(_lastScreenPos.X, _lastScreenPos.Y, Width, Height), movedLeft, true);
+                    }
+                    else
+                    {
+                        RenderLayered();
+                    }
+                    return;
+                }
+            }
+        }
+
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
+            if (_suppressNextClick)
+            {
+                _suppressNextClick = false;
+                return;
+            }
+            if (_editMode != FloatingEditMode.None) return;
             if (e.Button != MouseButtons.Left) return;
             int hit = HitButton(e.Location);
             if (hit == 1)
@@ -660,21 +1219,14 @@ namespace HisQuickHistory
             }
             else if (hit == 6 && _record != null && !string.IsNullOrEmpty(_record.Conclusion))
             {
-                try
-                {
-                    Clipboard.SetText(_record.Conclusion);
-                    _copiedFlash = true;
-                    _copyTimer.Stop();
-                    _copyTimer.Start();
-                    RenderLayered();
-                }
-                catch { }
+                CopyCurrentConclusion();
             }
         }
 
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
             base.OnMouseDoubleClick(e);
+            if (_editMode != FloatingEditMode.None) return;
             if (e.Button == MouseButtons.Left && _record != null && _bodyRc.Contains(e.Location))
             {
                 Action<CdhaRecord> h = OpenDetailRequested;
@@ -688,6 +1240,11 @@ namespace HisQuickHistory
             {
                 _copyTimer.Stop();
                 _copyTimer.Dispose();
+                _menuDismissTimer.Stop();
+                _menuDismissTimer.Dispose();
+                _editWatchTimer.Stop();
+                _editWatchTimer.Dispose();
+                _menu.Dispose();
                 if (_fPage != null) { _fPage.Dispose(); _fPage = null; }
                 if (_fBadge != null) { _fBadge.Dispose(); _fBadge = null; }
                 if (_fDate != null) { _fDate.Dispose(); _fDate = null; }

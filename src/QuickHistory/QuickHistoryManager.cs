@@ -42,7 +42,9 @@ namespace HisQuickHistory
         private IntPtr _overlayHwnd = IntPtr.Zero;
         private IntPtr _dropdownHwnd = IntPtr.Zero;
         private IntPtr _menuHwnd = IntPtr.Zero;
+        private IntPtr _overlayMenuHwnd = IntPtr.Zero;
         private volatile bool _barMenuOpen = false;
+        private volatile bool _uiInteracting = false;
         private IntPtr _bgLastHisHwnd = IntPtr.Zero;
         private int _bgLastHisPid = 0;
         private TrackerSnapshot _latestSnapshot;
@@ -182,7 +184,9 @@ namespace HisQuickHistory
             _overlayHwnd = _overlay.IsHandleCreated ? _overlay.Handle : IntPtr.Zero;
             _dropdownHwnd = _dropdown.IsHandleCreated ? _dropdown.Handle : IntPtr.Zero;
             _menuHwnd = _bar.MenuHandle;
-            _barMenuOpen = _bar.IsMenuVisible;
+            _overlayMenuHwnd = _overlay.MenuHandle;
+            _barMenuOpen = _bar.IsMenuVisible || _overlay.IsMenuVisible;
+            _uiInteracting = _bar.IsInteracting || _overlay.IsInteracting || _barMenuOpen;
         }
 
         public void OnMasterEnabledChanged(bool enabled)
@@ -325,6 +329,20 @@ namespace HisQuickHistory
             _pnlScroll.Controls.Add(_cardBackdrop);
 
             _cardBackdrop.Controls.Add(CreateCardTitle("2. Giao diện nền xem nhanh", S(16), S(11)));
+
+            Button btnResetLayout = new Button();
+            btnResetLayout.Text = "↺ Đặt lại vị trí && rộng";
+            btnResetLayout.Size = new Size(S(142), S(24));
+            btnResetLayout.Location = new Point(S(374), S(7));
+            btnResetLayout.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnResetLayout.FlatStyle = FlatStyle.Flat;
+            btnResetLayout.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            btnResetLayout.BackColor = Color.FromArgb(248, 250, 252);
+            btnResetLayout.ForeColor = Color.FromArgb(51, 65, 85);
+            btnResetLayout.Font = new Font("Segoe UI", 8.0F, FontStyle.Bold);
+            btnResetLayout.Cursor = Cursors.Hand;
+            btnResetLayout.Click += delegate { ResetAllCustomLayoutAndRefresh(); };
+            _cardBackdrop.Controls.Add(btnResetLayout);
 
             _btnBgTransparent = CreateSegButton("Trong suốt", S(16), S(38), S(162), S(30));
             _btnBgTransparent.Click += delegate { SetBackdropStyle(OverlayBackdropStyle.Transparent); };
@@ -671,9 +689,114 @@ namespace HisQuickHistory
             };
 
             _bar.MenuVisibilityChanged += SyncSelfFloatingHandlesOnUi;
+            _bar.EditStateChanged += delegate
+            {
+                if (_bar.IsInteracting)
+                {
+                    _dropdown.HidePopup();
+                    _popupWatchTimer.Stop();
+                }
+                SyncSelfFloatingHandlesOnUi();
+            };
+            _bar.LayoutCommitted += delegate(Rectangle rc, bool moved, bool resizedWidth)
+            {
+                ActiveCaseContext ctx = _activeCtx;
+                float scale = (ctx != null && ctx.HisHwnd != IntPtr.Zero)
+                    ? Win32Helper.GetDpiScaleForWindow(ctx.HisHwnd)
+                    : Win32Helper.GetSystemDpiScale();
+                if (scale < 0.75f || scale > 4f) scale = 1f;
+
+                if (ctx != null && moved)
+                {
+                    _config.HasCustomBarPosition = true;
+                    _config.BarOffsetX = (int)Math.Round((rc.Left - ctx.PnlMoTaRect.Right) / scale);
+                    _config.BarOffsetY = (int)Math.Round((rc.Top - ctx.PnlMoTaRect.Top) / scale);
+                }
+                if (resizedWidth)
+                {
+                    _config.BarCustomWidth = (int)Math.Round(rc.Width / scale);
+                }
+                _config.ClampValues();
+                _config.Save();
+
+                if (ctx != null)
+                {
+                    ctx.AnchorBarRect = new Win32Helper.RECT
+                    {
+                        Left = rc.Left,
+                        Top = rc.Top,
+                        Right = rc.Right,
+                        Bottom = rc.Bottom
+                    };
+                    if (!_config.HasCustomOverlayPosition)
+                    {
+                        int cardW = ctx.OverlayCardRect.Width > 0 ? ctx.OverlayCardRect.Width : (int)Math.Round(340 * scale);
+                        int cardH = ctx.OverlayCardRect.Height > 0 ? ctx.OverlayCardRect.Height : (int)Math.Round(126 * scale);
+                        Rectangle wa = Screen.FromRectangle(rc).WorkingArea;
+                        int cx = Math.Max(wa.Left + 4, Math.Min(wa.Right - cardW - 4, rc.Right - cardW));
+                        int cy = rc.Bottom + (int)Math.Round(4 * scale);
+                        if (cy + cardH > wa.Bottom - 4 && rc.Top - cardH - (int)Math.Round(4 * scale) >= wa.Top + 4)
+                            cy = rc.Top - cardH - (int)Math.Round(4 * scale);
+                        ctx.OverlayCardRect = new Win32Helper.RECT { Left = cx, Top = cy, Right = cx + cardW, Bottom = cy + cardH };
+                        if (_overlay.IsShowing)
+                            _overlay.ShowAt(ctx.OverlayCardRect.ToRectangle(), ctx.HisHwnd);
+                    }
+                }
+                if (moved && resizedWidth)
+                    AppendLog("Đã lưu vị trí & độ rộng mới (" + _config.BarCustomWidth + " px) cho thanh bệnh sử.");
+                else if (moved)
+                    AppendLog("Đã lưu vị trí mới cho thanh bệnh sử nhanh.");
+                else if (resizedWidth)
+                    AppendLog("Đã lưu độ rộng mới (" + _config.BarCustomWidth + " px) cho thanh bệnh sử nhanh.");
+            };
+            _bar.ResetLayoutRequested += ResetAllCustomLayoutAndRefresh;
 
             _bar.DisplayModeSelected += SetDisplayMode;
             _bar.BackdropStyleSelected += SetBackdropStyle;
+
+            _overlay.MenuVisibilityChanged += SyncSelfFloatingHandlesOnUi;
+            _overlay.EditStateChanged += delegate { SyncSelfFloatingHandlesOnUi(); };
+            _overlay.BackdropStyleSelected += SetBackdropStyle;
+            _overlay.LayoutCommitted += delegate(Rectangle rc, bool moved, bool resized)
+            {
+                ActiveCaseContext ctx = _activeCtx;
+                float scale = (ctx != null && ctx.HisHwnd != IntPtr.Zero)
+                    ? Win32Helper.GetDpiScaleForWindow(ctx.HisHwnd)
+                    : Win32Helper.GetSystemDpiScale();
+                if (scale < 0.75f || scale > 4f) scale = 1f;
+
+                if (ctx != null && moved)
+                {
+                    _config.HasCustomOverlayPosition = true;
+                    _config.OverlayOffsetX = (int)Math.Round((rc.Left - ctx.PnlMoTaRect.Right) / scale);
+                    _config.OverlayOffsetY = (int)Math.Round((rc.Top - ctx.PnlMoTaRect.Top) / scale);
+                }
+                if (resized)
+                {
+                    _config.OverlayCustomWidth = (int)Math.Round(rc.Width / scale);
+                    _config.OverlayCustomHeight = (int)Math.Round(rc.Height / scale);
+                }
+                _config.ClampValues();
+                _config.Save();
+
+                if (ctx != null)
+                {
+                    ctx.OverlayCardRect = new Win32Helper.RECT
+                    {
+                        Left = rc.Left,
+                        Top = rc.Top,
+                        Right = rc.Right,
+                        Bottom = rc.Bottom
+                    };
+                }
+                if (moved && resized)
+                    AppendLog("Đã lưu vị trí & kích thước mới (" + _config.OverlayCustomWidth + "×" + _config.OverlayCustomHeight + " px) cho ô kết luận.");
+                else if (moved)
+                    AppendLog("Đã lưu vị trí mới cho ô kết luận bệnh sử.");
+                else if (resized)
+                    AppendLog("Đã lưu kích thước mới (" + _config.OverlayCustomWidth + "×" + _config.OverlayCustomHeight + " px) cho ô kết luận.");
+            };
+            _overlay.ResetLayoutRequested += ResetOverlayLayoutAndRefresh;
 
             _overlay.PrevRequested += delegate
             {
@@ -901,8 +1024,10 @@ namespace HisQuickHistory
                  ((_barHwnd != IntPtr.Zero && fg == _barHwnd) ||
                   (_overlayHwnd != IntPtr.Zero && fg == _overlayHwnd) ||
                   (_dropdownHwnd != IntPtr.Zero && fg == _dropdownHwnd) ||
-                  (_menuHwnd != IntPtr.Zero && fg == _menuHwnd))) ||
-                _barMenuOpen;
+                  (_menuHwnd != IntPtr.Zero && fg == _menuHwnd) ||
+                  (_overlayMenuHwnd != IntPtr.Zero && fg == _overlayMenuHwnd))) ||
+                _barMenuOpen ||
+                _uiInteracting;
 
             bool fgIsHis = (fgPid != _selfPid) && Win32Helper.IsHisProcess(fgPid);
             if (!fgIsHis && !fgIsSelfFloating)
@@ -998,6 +1123,9 @@ namespace HisQuickHistory
                 UpdateStatusLabel("○ Đã tắt hiển thị bệnh sử nhanh.");
                 return;
             }
+
+            if (_bar.IsInteracting || _overlay.IsInteracting)
+                return;
 
             if (snap.HideAll || snap.Context == null)
             {
@@ -1304,10 +1432,57 @@ namespace HisQuickHistory
                 _lastStatusMsg);
         }
 
+        private void ResetAllCustomLayoutAndRefresh()
+        {
+            _config.ResetCustomLayout();
+            _config.Save();
+            _bar.CancelEditMode();
+            _overlay.CancelEditMode();
+            AppendLog("Đã đặt lại vị trí & độ rộng ô bệnh sử về mặc định.");
+            if (_activeCtx != null)
+            {
+                bool busy;
+                ActiveCaseContext fresh = CdhaHistoryService.InspectActiveClsScreen(_activeCtx.HisHwnd, _activeCtx.Pid, _config, out busy);
+                if (fresh != null)
+                {
+                    _activeCtx = fresh;
+                    _bar.ShowAt(fresh.AnchorBarRect.ToRectangle(), fresh.HisHwnd);
+                    if (_overlay.IsShowing)
+                        _overlay.ShowAt(fresh.OverlayCardRect.ToRectangle(), fresh.HisHwnd);
+                }
+            }
+        }
+
+        private void ResetOverlayLayoutAndRefresh()
+        {
+            _config.HasCustomOverlayPosition = false;
+            _config.OverlayOffsetX = 0;
+            _config.OverlayOffsetY = 0;
+            _config.OverlayCustomWidth = 0;
+            _config.OverlayCustomHeight = 0;
+            _config.Save();
+            _overlay.CancelEditMode();
+            AppendLog("Đã đặt lại vị trí & kích thước ô kết luận về mặc định.");
+            if (_activeCtx != null)
+            {
+                bool busy;
+                ActiveCaseContext fresh = CdhaHistoryService.InspectActiveClsScreen(_activeCtx.HisHwnd, _activeCtx.Pid, _config, out busy);
+                if (fresh != null)
+                {
+                    _activeCtx = fresh;
+                    if (_overlay.IsShowing)
+                        _overlay.ShowAt(fresh.OverlayCardRect.ToRectangle(), fresh.HisHwnd);
+                }
+            }
+        }
+
         private void HideAllFloating()
         {
             _popupWatchTimer.Stop();
             _bar.CloseMenu();
+            _overlay.CloseMenu();
+            _bar.CancelEditMode();
+            _overlay.CancelEditMode();
             _bar.HideBar();
             _overlay.HideOverlay();
             _dropdown.HidePopup();

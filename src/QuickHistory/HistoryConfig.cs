@@ -38,6 +38,18 @@ namespace HisQuickHistory
         public bool RunAtStartup { get; set; }
         public bool StartMinimizedToTray { get; set; }
 
+        // Custom layout stored in DPI-independent (96-DPI logical) pixels
+        public bool HasCustomBarPosition { get; set; }
+        public int BarOffsetX { get; set; }
+        public int BarOffsetY { get; set; }
+        public int BarCustomWidth { get; set; }
+
+        public bool HasCustomOverlayPosition { get; set; }
+        public int OverlayOffsetX { get; set; }
+        public int OverlayOffsetY { get; set; }
+        public int OverlayCustomWidth { get; set; }
+        public int OverlayCustomHeight { get; set; }
+
         public HistoryConfig()
         {
             DisplayMode = HistoryDisplayMode.AlwaysOpen;
@@ -53,6 +65,15 @@ namespace HisQuickHistory
             DebounceMs = 100;
             RunAtStartup = false;
             StartMinimizedToTray = true;
+            HasCustomBarPosition = false;
+            BarOffsetX = 0;
+            BarOffsetY = 0;
+            BarCustomWidth = 0;
+            HasCustomOverlayPosition = false;
+            OverlayOffsetX = 0;
+            OverlayOffsetY = 0;
+            OverlayCustomWidth = 0;
+            OverlayCustomHeight = 0;
         }
 
         public static string ConfigPath
@@ -72,6 +93,44 @@ namespace HisQuickHistory
                 DisplayMode = HistoryDisplayMode.AlwaysOpen;
             if ((int)BackdropStyle < 0 || (int)BackdropStyle > 2)
                 BackdropStyle = OverlayBackdropStyle.Transparent;
+
+            if (BarOffsetX < -2400) BarOffsetX = -2400;
+            if (BarOffsetX > 1200) BarOffsetX = 1200;
+            if (BarOffsetY < -600) BarOffsetY = -600;
+            if (BarOffsetY > 1600) BarOffsetY = 1600;
+            if (BarCustomWidth != 0)
+            {
+                if (BarCustomWidth < 125) BarCustomWidth = 125;
+                if (BarCustomWidth > 520) BarCustomWidth = 520;
+            }
+
+            if (OverlayOffsetX < -2400) OverlayOffsetX = -2400;
+            if (OverlayOffsetX > 1200) OverlayOffsetX = 1200;
+            if (OverlayOffsetY < -600) OverlayOffsetY = -600;
+            if (OverlayOffsetY > 1600) OverlayOffsetY = 1600;
+            if (OverlayCustomWidth != 0)
+            {
+                if (OverlayCustomWidth < 220) OverlayCustomWidth = 220;
+                if (OverlayCustomWidth > 760) OverlayCustomWidth = 760;
+            }
+            if (OverlayCustomHeight != 0)
+            {
+                if (OverlayCustomHeight < 80) OverlayCustomHeight = 80;
+                if (OverlayCustomHeight > 420) OverlayCustomHeight = 420;
+            }
+        }
+
+        public void ResetCustomLayout()
+        {
+            HasCustomBarPosition = false;
+            BarOffsetX = 0;
+            BarOffsetY = 0;
+            BarCustomWidth = 0;
+            HasCustomOverlayPosition = false;
+            OverlayOffsetX = 0;
+            OverlayOffsetY = 0;
+            OverlayCustomWidth = 0;
+            OverlayCustomHeight = 0;
         }
 
         public static string LegacyConfigPath

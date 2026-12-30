@@ -1911,6 +1911,225 @@ namespace HisHotkey
                 report.AppendLine((test9eOk ? "[PASS]" : "[FAIL]") + " 9e. StatsDashboardPanel cached bold Font & FloatingStatsButton STA 3x lifecycle");
                 if (!test9eOk) allPassed = false;
 
+                // 9f. FloatingStatsButton multi-DPI & narrow-RadioButton4 anchor safety
+                bool test9fOk = false;
+                try
+                {
+                    float[] scales9f = new float[] { 1.0f, 1.25f, 1.5f, 2.0f };
+                    bool allScalesOk = true;
+                    for (int si = 0; si < scales9f.Length; si++)
+                    {
+                        float sc = scales9f[si];
+                        int tabH = (int)Math.Round(25 * sc);
+                        int tabRight = (int)Math.Round(460 * sc);
+                        int tabTop = (int)Math.Round(127 * sc);
+                        int rListLeft = (int)Math.Round(469 * sc);
+                        int rListRight = (int)Math.Round(782 * sc); // RadioList2 wider than RadioButton4!
+                        int r4Left = (int)Math.Round(688 * sc);
+                        int r4Right = r4Left + (int)Math.Round(40 * sc); // intentionally narrow RadioButton4
+                        HisStats.Win32Helper.RECT hisRc = new HisStats.Win32Helper.RECT { Left = 0, Top = 0, Right = (int)Math.Round(1366 * sc), Bottom = (int)Math.Round(768 * sc) };
+                        HisStats.Win32Helper.RECT tabRc = new HisStats.Win32Helper.RECT { Left = (int)Math.Round(315 * sc), Top = tabTop, Right = tabRight, Bottom = tabTop + tabH };
+                        HisStats.Win32Helper.RECT rListRc = new HisStats.Win32Helper.RECT { Left = rListLeft, Top = tabTop - 4, Right = rListRight, Bottom = tabTop + tabH + 4 };
+                        HisStats.Win32Helper.RECT r4Rc = new HisStats.Win32Helper.RECT { Left = r4Left, Top = tabTop + 1, Right = r4Right, Bottom = tabTop + tabH - 1 };
+                        System.Drawing.Rectangle wa = new System.Drawing.Rectangle(0, 0, (int)Math.Round(1366 * sc), (int)Math.Round(728 * sc));
+
+                        int wantW = HisStats.FloatingStatsButton.ComputeDesiredWidth("Thống kê", null, sc);
+                        System.Drawing.Rectangle btnRc = HisStats.FloatingStatsButton.ComputeAnchorRect(hisRc, r4Rc, tabRc, rListRc, wantW, sc, wa, null);
+
+                        float ctrlScale = tabH / 25f;
+                        bool hOk = (btnRc.Height == tabRc.Height);
+                        bool xClearList = (btnRc.Left >= rListRc.Right);
+                        bool xClearText = (btnRc.Left >= r4Rc.Left + (int)Math.Round(74 * ctrlScale));
+                        bool inWa = wa.Contains(btnRc);
+                        if (!hOk || !xClearList || !xClearText || !inWa)
+                        {
+                            allScalesOk = false;
+                            report.AppendLine("  9f scale=" + sc + " fail: hOk=" + hOk + " xList=" + xClearList + " xText=" + xClearText + " inWa=" + inWa + " btn=" + btnRc.ToString());
+                        }
+                    }
+
+                    // Custom position offset + clamp check
+                    HisStats.StatsConfig posCfg = new HisStats.StatsConfig { HasCustomButtonPosition = true, ButtonOffsetX = 9999, ButtonOffsetY = 9999 };
+                    posCfg.ClampValues();
+                    HisStats.Win32Helper.RECT hisRc2 = new HisStats.Win32Helper.RECT { Left = 0, Top = 0, Right = 1366, Bottom = 768 };
+                    HisStats.Win32Helper.RECT tabRc2 = new HisStats.Win32Helper.RECT { Left = 315, Top = 127, Right = 460, Bottom = 152 };
+                    HisStats.Win32Helper.RECT r4Rc2 = new HisStats.Win32Helper.RECT { Left = 688, Top = 128, Right = 749, Bottom = 149 };
+                    HisStats.Win32Helper.RECT rListRc2 = new HisStats.Win32Helper.RECT { Left = 469, Top = 122, Right = 782, Bottom = 158 };
+                    System.Drawing.Rectangle wa2 = new System.Drawing.Rectangle(0, 0, 1366, 728);
+                    System.Drawing.Rectangle clampedBtn = HisStats.FloatingStatsButton.ComputeAnchorRect(hisRc2, r4Rc2, tabRc2, rListRc2, 96, 1.0f, wa2, posCfg);
+                    bool clampOk = (clampedBtn.Right <= wa2.Right && clampedBtn.Bottom <= wa2.Bottom && clampedBtn.Left >= wa2.Left && clampedBtn.Top >= wa2.Top);
+
+                    // Scaled custom offset check (1.0x vs 2.0x)
+                    HisStats.StatsConfig offCfg = new HisStats.StatsConfig { HasCustomButtonPosition = true, ButtonOffsetX = 120, ButtonOffsetY = 10 };
+                    System.Drawing.Rectangle off1 = HisStats.FloatingStatsButton.ComputeAnchorRect(hisRc2, r4Rc2, tabRc2, rListRc2, 96, 1.0f, wa2, offCfg);
+                    bool off1Ok = (off1.Left == 460 + 120 && off1.Top == 127 + 10);
+
+                    test9fOk = allScalesOk && clampOk && off1Ok;
+                }
+                catch (Exception ex9f)
+                {
+                    test9fOk = false;
+                    report.AppendLine("  9f error: " + ex9f.Message);
+                }
+                report.AppendLine((test9fOk ? "[PASS]" : "[FAIL]") + " 9f. FloatingStatsButton multi-DPI & narrow-RadioButton4 anchor safety");
+                if (!test9fOk) allPassed = false;
+
+                // 9g. QuickHistory obstacle-free X-Quang layout, HistoryConfig custom move/resize round-trip & edit modes
+                bool test9gOk = false;
+                try
+                {
+                    // 1) HistoryConfig serialize/deserialize & clamping
+                    HisQuickHistory.HistoryConfig rawCfg = new HisQuickHistory.HistoryConfig
+                    {
+                        HasCustomBarPosition = true,
+                        BarOffsetX = -9999,
+                        BarOffsetY = 9999,
+                        BarCustomWidth = 50, // below min 125
+                        HasCustomOverlayPosition = true,
+                        OverlayOffsetX = 9999,
+                        OverlayOffsetY = -9999,
+                        OverlayCustomWidth = 9999, // above max 760
+                        OverlayCustomHeight = 10   // below min 80
+                    };
+                    string json9g = rawCfg.Serialize();
+                    HisQuickHistory.HistoryConfig loadedCfg9g = HisQuickHistory.HistoryConfig.Deserialize(json9g);
+                    bool cfgOk = loadedCfg9g.HasCustomBarPosition &&
+                                 loadedCfg9g.BarOffsetX == -2400 &&
+                                 loadedCfg9g.BarOffsetY == 1600 &&
+                                 loadedCfg9g.BarCustomWidth == 125 &&
+                                 loadedCfg9g.HasCustomOverlayPosition &&
+                                 loadedCfg9g.OverlayOffsetX == 1200 &&
+                                 loadedCfg9g.OverlayOffsetY == -600 &&
+                                 loadedCfg9g.OverlayCustomWidth == 760 &&
+                                 loadedCfg9g.OverlayCustomHeight == 80;
+
+                    // 2) Ultrasound layout (hasGhiNhan = true)
+                    HisQuickHistory.Win32Helper.RECT hisU = new HisQuickHistory.Win32Helper.RECT { Left = 0, Top = 0, Right = 1536, Bottom = 864 };
+                    System.Drawing.Rectangle waU = new System.Drawing.Rectangle(0, 0, 1536, 824);
+                    HisQuickHistory.Win32Helper.RECT pnlU = new HisQuickHistory.Win32Helper.RECT { Left = 513, Top = 133, Right = 1534, Bottom = 810 };
+                    HisQuickHistory.Win32Helper.RECT gnU = new HisQuickHistory.Win32Helper.RECT { Left = 1194, Top = 136, Right = 1253, Bottom = 161 };
+                    HisQuickHistory.Win32Helper.RECT richU = new HisQuickHistory.Win32Helper.RECT { Left = 513, Top = 298, Right = 1453, Bottom = 702 };
+                    HisQuickHistory.Win32Helper.RECT barU, ovU;
+                    HisQuickHistory.CdhaHistoryService.ComputeQuickHistoryLayout(
+                        hisU, waU, pnlU,
+                        true, gnU,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(), 0,
+                        true, richU,
+                        1.0f, new HisQuickHistory.HistoryConfig(),
+                        out barU, out ovU);
+                    bool usOk = barU.Left >= gnU.Right && !barU.IntersectsWith(gnU) && waU.Contains(barU.ToRectangle()) && waU.Contains(ovU.ToRectangle());
+
+                    // 3) X-Quang layout (hasGhiNhan = false, hasZoom = true at top-right of pnlMoTa)
+                    HisQuickHistory.Win32Helper.RECT hisX = new HisQuickHistory.Win32Helper.RECT { Left = 0, Top = 0, Right = 1366, Bottom = 768 };
+                    System.Drawing.Rectangle waX = new System.Drawing.Rectangle(0, 0, 1366, 728);
+                    HisQuickHistory.Win32Helper.RECT pnlX = new HisQuickHistory.Win32Helper.RECT { Left = 260, Top = 190, Right = 1356, Bottom = 680 };
+                    HisQuickHistory.Win32Helper.RECT zoomX = new HisQuickHistory.Win32Helper.RECT { Left = 1295, Top = 195, Right = 1350, Bottom = 220 };
+                    HisQuickHistory.Win32Helper.RECT diUngX = new HisQuickHistory.Win32Helper.RECT { Left = 1170, Top = 152, Right = 1225, Bottom = 186 };
+                    HisQuickHistory.Win32Helper.RECT barX1, ovX1, barX2, ovX2;
+                    HisQuickHistory.CdhaHistoryService.ComputeQuickHistoryLayout(
+                        hisX, waX, pnlX,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        true, zoomX,
+                        false, new HisQuickHistory.Win32Helper.RECT(), 0,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        1.0f, new HisQuickHistory.HistoryConfig(),
+                        out barX1, out ovX1);
+                    HisQuickHistory.CdhaHistoryService.ComputeQuickHistoryLayout(
+                        hisX, waX, pnlX,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        true, zoomX,
+                        true, diUngX, 400,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        1.0f, new HisQuickHistory.HistoryConfig(),
+                        out barX2, out ovX2);
+                    bool xqOk = !barX1.IntersectsWith(zoomX) && !ovX1.IntersectsWith(zoomX) &&
+                                !barX2.IntersectsWith(zoomX) && !ovX2.IntersectsWith(zoomX) &&
+                                !barX2.IntersectsWith(diUngX) &&
+                                waX.Contains(barX1.ToRectangle()) && waX.Contains(barX2.ToRectangle());
+
+                    // 4) Custom move + width scaling (1.0x and 2.0x) + bottom flip + offscreen clamp
+                    HisQuickHistory.HistoryConfig moveCfg = new HisQuickHistory.HistoryConfig
+                    {
+                        HasCustomBarPosition = true,
+                        BarOffsetX = -300,
+                        BarOffsetY = 40,
+                        BarCustomWidth = 240
+                    };
+                    HisQuickHistory.Win32Helper.RECT bar1x, ov1x, bar2x, ov2x;
+                    HisQuickHistory.CdhaHistoryService.ComputeQuickHistoryLayout(
+                        hisX, waX, pnlX,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(), 0,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        1.0f, moveCfg, out bar1x, out ov1x);
+                    System.Drawing.Rectangle wa2x = new System.Drawing.Rectangle(0, 0, 2732, 1456);
+                    HisQuickHistory.Win32Helper.RECT his2x = new HisQuickHistory.Win32Helper.RECT { Left = 0, Top = 0, Right = 2732, Bottom = 1536 };
+                    HisQuickHistory.Win32Helper.RECT pnl2x = new HisQuickHistory.Win32Helper.RECT { Left = 520, Top = 380, Right = 2712, Bottom = 1360 };
+                    HisQuickHistory.CdhaHistoryService.ComputeQuickHistoryLayout(
+                        his2x, wa2x, pnl2x,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(), 0,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        2.0f, moveCfg, out bar2x, out ov2x);
+                    bool scaleOk = (bar1x.Width == 240) && (bar2x.Width == 480) &&
+                                   (bar1x.Left == pnlX.Right - 300) && (bar2x.Left == pnl2x.Right - 600);
+
+                    HisQuickHistory.HistoryConfig bottomCfg = new HisQuickHistory.HistoryConfig
+                    {
+                        HasCustomBarPosition = true,
+                        BarOffsetX = 9999,
+                        BarOffsetY = 9999,
+                        BarCustomWidth = 200
+                    };
+                    HisQuickHistory.Win32Helper.RECT barClamp, ovClamp;
+                    HisQuickHistory.CdhaHistoryService.ComputeQuickHistoryLayout(
+                        hisX, waX, pnlX,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(), 0,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        1.0f, bottomCfg, out barClamp, out ovClamp);
+                    bool flipClampOk = waX.Contains(barClamp.ToRectangle()) && waX.Contains(ovClamp.ToRectangle()) && ovClamp.Bottom <= barClamp.Top;
+
+                    // 5) FloatingHistoryBar & TransparentConclusionOverlay Move/Resize edit-mode transitions
+                    HisQuickHistory.HistoryConfig editCfg = new HisQuickHistory.HistoryConfig();
+                    bool editModeOk = false;
+                    using (HisQuickHistory.FloatingHistoryBar testBar = new HisQuickHistory.FloatingHistoryBar(editCfg))
+                    using (HisQuickHistory.TransparentConclusionOverlay testOv = new HisQuickHistory.TransparentConclusionOverlay(editCfg))
+                    {
+                        testBar.Location = new System.Drawing.Point(-2600, -2600);
+                        testOv.Location = new System.Drawing.Point(-2600, -2600);
+                        testBar.BeginMoveMode();
+                        bool b1 = testBar.IsInteracting && testBar.EditMode == HisQuickHistory.FloatingEditMode.Move;
+                        testBar.BeginResizeWidthMode();
+                        bool b2 = testBar.IsInteracting && testBar.EditMode == HisQuickHistory.FloatingEditMode.ResizeWidth;
+                        testBar.CancelEditMode();
+                        bool b3 = !testBar.IsInteracting && testBar.EditMode == HisQuickHistory.FloatingEditMode.None;
+
+                        testOv.BeginMoveMode();
+                        bool o1 = testOv.IsInteracting && testOv.EditMode == HisQuickHistory.FloatingEditMode.Move;
+                        testOv.BeginResizeWidthMode();
+                        bool o2 = testOv.IsInteracting && testOv.EditMode == HisQuickHistory.FloatingEditMode.ResizeWidth;
+                        testOv.CancelEditMode();
+                        bool o3 = !testOv.IsInteracting && testOv.EditMode == HisQuickHistory.FloatingEditMode.None;
+                        editModeOk = b1 && b2 && b3 && o1 && o2 && o3;
+                    }
+
+                    test9gOk = cfgOk && usOk && xqOk && scaleOk && flipClampOk && editModeOk;
+                    if (!test9gOk)
+                        report.AppendLine("  9g detail: cfg=" + cfgOk + " us=" + usOk + " xq=" + xqOk + " scale=" + scaleOk + " flipClamp=" + flipClampOk + " editMode=" + editModeOk);
+                }
+                catch (Exception ex9g)
+                {
+                    test9gOk = false;
+                    report.AppendLine("  9g error: " + ex9g.Message);
+                }
+                report.AppendLine((test9gOk ? "[PASS]" : "[FAIL]") + " 9g. QuickHistory obstacle-free X-Quang layout, custom move/resize round-trip & edit modes");
+                if (!test9gOk) allPassed = false;
+
                 try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
                 try { HisStats.Win32Helper.CleanupRemoteBuffers(); } catch { }
             }
