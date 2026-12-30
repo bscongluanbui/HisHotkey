@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -8,12 +9,19 @@ namespace HisStats
 {
     public class StatsConfig
     {
+        public static readonly string[] DefaultHisImagingGroupKeys = new string[]
+        {
+            "SA", "SA_TIM", "XQ_KTS", "XQ", "CT", "MRI"
+        };
+
         private static readonly object _saveLock = new object();
 
         public bool ShowFloatingButton { get; set; }
         public bool IncludeUnapproved { get; set; }
         public bool AutoReturnToPreviousTab { get; set; }
         public bool EnableHiddenFastExport { get; set; }
+        public bool FilterImagingGroupsOnHis { get; set; }
+        public List<string> SelectedHisImagingGroups { get; set; }
         public bool RunAtStartup { get; set; }
         public bool StartMinimizedToTray { get; set; }
         public string LastExcelPath { get; set; }
@@ -30,6 +38,8 @@ namespace HisStats
             IncludeUnapproved = false;
             AutoReturnToPreviousTab = true;
             EnableHiddenFastExport = true;
+            FilterImagingGroupsOnHis = true;
+            SelectedHisImagingGroups = new List<string>(DefaultHisImagingGroupKeys);
             RunAtStartup = false;
             StartMinimizedToTray = false;
             LastExcelPath = "";
@@ -47,6 +57,28 @@ namespace HisStats
             if (ButtonOffsetX > 2000) ButtonOffsetX = 2000;
             if (ButtonOffsetY < -400) ButtonOffsetY = -400;
             if (ButtonOffsetY > 1000) ButtonOffsetY = 1000;
+
+            List<string> cleaned = new List<string>();
+            if (SelectedHisImagingGroups != null)
+            {
+                for (int i = 0; i < DefaultHisImagingGroupKeys.Length; i++)
+                {
+                    string key = DefaultHisImagingGroupKeys[i];
+                    for (int j = 0; j < SelectedHisImagingGroups.Count; j++)
+                    {
+                        string cand = SelectedHisImagingGroups[j];
+                        if (!string.IsNullOrEmpty(cand) &&
+                            string.Equals(cand.Trim(), key, StringComparison.OrdinalIgnoreCase))
+                        {
+                            cleaned.Add(key);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (cleaned.Count == 0)
+                cleaned.AddRange(DefaultHisImagingGroupKeys);
+            SelectedHisImagingGroups = cleaned;
         }
 
         public void ResetCustomButtonPosition()
@@ -111,6 +143,8 @@ namespace HisStats
                 return new StatsConfig();
             if (json.IndexOf("\"EnableHiddenFastExport\"", StringComparison.OrdinalIgnoreCase) < 0)
                 cfg.EnableHiddenFastExport = true;
+            if (json.IndexOf("\"FilterImagingGroupsOnHis\"", StringComparison.OrdinalIgnoreCase) < 0)
+                cfg.FilterImagingGroupsOnHis = true;
             cfg.ClampValues();
             return cfg;
         }

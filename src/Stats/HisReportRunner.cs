@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Threading;
 using System.Windows.Automation;
 using Accessibility;
@@ -676,6 +677,402 @@ namespace HisStats
                 ct);
         }
 
+        public static void ComputeExportTimeouts(DateTime fromDate, DateTime toDate, out int idleTimeoutMs, out int hardMaxTimeoutMs)
+        {
+            int rangeDays = (toDate.Date - fromDate.Date).Days + 1;
+            if (rangeDays < 1) rangeDays = 1;
+            if (rangeDays <= 1)
+            {
+                idleTimeoutMs = 90000;
+                hardMaxTimeoutMs = 240000;
+            }
+            else if (rangeDays <= 7)
+            {
+                idleTimeoutMs = 180000;
+                hardMaxTimeoutMs = 420000;
+            }
+            else if (rangeDays <= 16)
+            {
+                idleTimeoutMs = 300000;
+                hardMaxTimeoutMs = 720000;
+            }
+            else
+            {
+                idleTimeoutMs = 480000;
+                hardMaxTimeoutMs = 1200000;
+            }
+        }
+
+        public static string FormatElapsedMmSs(TimeSpan elapsed)
+        {
+            if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
+            int totalSec = (int)elapsed.TotalSeconds;
+            int mins = totalSec / 60;
+            int secs = totalSec % 60;
+            return string.Format("{0:00}:{1:00}", mins, secs);
+        }
+
+        public static bool IsExcelFileWriteComplete(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return false;
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                if (fi.Length < 256)
+                    return false;
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.Length < 256)
+                        return false;
+                    using (ZipArchive zip = new ZipArchive(fs, ZipArchiveMode.Read, false))
+                    {
+                        return zip.Entries.Count > 0;
+                    }
+                }
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (InvalidDataException) { return false; }
+            catch { return false; }
+        }
+
+        public static bool IsOpenExportedFilePrompt(string msgText)
+        {
+            if (string.IsNullOrEmpty(msgText)) return false;
+            string norm = UltrasoundClassifier.NormalizeText(msgText);
+            return norm.IndexOf("mo file", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("mo tep", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("open file", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("xem file", StringComparison.Ordinal) >= 0;
+        }
+
+        public class ImagingGroupOption
+        {
+            public string Key { get; set; }
+            public string DisplayName { get; set; }
+
+            public ImagingGroupOption(string key, string displayName)
+            {
+                Key = key;
+                DisplayName = displayName;
+            }
+        }
+
+        public class MatchedComboGroup
+        {
+            public string Key { get; set; }
+            public string DisplayName { get; set; }
+            public int ComboIndex { get; set; }
+            public string RawComboText { get; set; }
+        }
+
+        private enum ExportWaitOutcome
+        {
+            Exported,
+            NoResponse,
+            NoData
+        }
+
+        private static readonly ImagingGroupOption[] _imagingGroupOptions = new ImagingGroupOption[]
+        {
+            new ImagingGroupOption("SA", "Siêu âm"),
+            new ImagingGroupOption("SA_TIM", "Siêu âm tim Doppler màu"),
+            new ImagingGroupOption("XQ_KTS", "X-Quang (KTS)"),
+            new ImagingGroupOption("XQ", "X-Quang"),
+            new ImagingGroupOption("CT", "CT-Scanner"),
+            new ImagingGroupOption("MRI", "MRI")
+        };
+
+        public static ImagingGroupOption[] GetImagingGroupOptions()
+        {
+            ImagingGroupOption[] copy = new ImagingGroupOption[_imagingGroupOptions.Length];
+            for (int i = 0; i < _imagingGroupOptions.Length; i++)
+                copy[i] = new ImagingGroupOption(_imagingGroupOptions[i].Key, _imagingGroupOptions[i].DisplayName);
+            return copy;
+        }
+
+        public static string NormalizeGroupComboKey(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string norm = UltrasoundClassifier.NormalizeText(text);
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(norm.Length);
+            bool prevSpace = false;
+            for (int i = 0; i < norm.Length; i++)
+            {
+                char ch = norm[i];
+                if (char.IsWhiteSpace(ch))
+                {
+                    if (sb.Length > 0 && !prevSpace)
+                    {
+                        sb.Append(' ');
+                        prevSpace = true;
+                    }
+                }
+                else if (ch == '-')
+                {
+                    if (sb.Length > 0 && sb[sb.Length - 1] == ' ')
+                        sb.Length = sb.Length - 1;
+                    sb.Append('-');
+                    prevSpace = false;
+                }
+                else
+                {
+                    if (prevSpace && sb.Length > 0 && sb[sb.Length - 1] == '-')
+                    {
+                        // drop space immediately after '-'
+                    }
+                    else if (prevSpace)
+                    {
+                        // already appended single space
+                    }
+                    sb.Append(ch);
+                    prevSpace = false;
+                }
+            }
+            string res = sb.ToString().Trim();
+            while (res.IndexOf("- ", StringComparison.Ordinal) >= 0)
+                res = res.Replace("- ", "-");
+            while (res.IndexOf(" -", StringComparison.Ordinal) >= 0)
+                res = res.Replace(" -", "-");
+            return res;
+        }
+
+        private static string ClassifyComboItemGroupKey(string rawText)
+        {
+            string key = NormalizeGroupComboKey(rawText);
+            if (string.IsNullOrEmpty(key)) return "";
+            if (key.IndexOf("xoa", StringComparison.Ordinal) >= 0) return "";
+
+            if (key.IndexOf("sieu am", StringComparison.Ordinal) >= 0)
+            {
+                if (key.IndexOf("tim", StringComparison.Ordinal) >= 0)
+                    return "SA_TIM";
+                return "SA";
+            }
+
+            if (key.IndexOf("x-quang", StringComparison.Ordinal) >= 0 ||
+                key.IndexOf("x quang", StringComparison.Ordinal) >= 0 ||
+                key.IndexOf("xquang", StringComparison.Ordinal) >= 0)
+            {
+                if (key.IndexOf("kts", StringComparison.Ordinal) >= 0)
+                    return "XQ_KTS";
+                return "XQ";
+            }
+
+            if (key == "ct" ||
+                key.IndexOf("ct-scanner", StringComparison.Ordinal) >= 0 ||
+                key.IndexOf("ct scanner", StringComparison.Ordinal) >= 0 ||
+                key.IndexOf("cat lop", StringComparison.Ordinal) >= 0 ||
+                key.IndexOf("clvt", StringComparison.Ordinal) >= 0)
+            {
+                return "CT";
+            }
+
+            if (key == "mri" ||
+                key.IndexOf("chup mri", StringComparison.Ordinal) >= 0 ||
+                key.IndexOf("cong huong tu", StringComparison.Ordinal) >= 0 ||
+                key.StartsWith("mri ", StringComparison.Ordinal) ||
+                key.EndsWith(" mri", StringComparison.Ordinal))
+            {
+                return "MRI";
+            }
+
+            return "";
+        }
+
+        public static List<MatchedComboGroup> MatchImagingComboItems(List<string> comboItems, List<string> selectedKeys)
+        {
+            List<MatchedComboGroup> result = new List<MatchedComboGroup>();
+            if (comboItems == null || comboItems.Count == 0)
+                return result;
+
+            List<string> wanted = new List<string>();
+            if (selectedKeys != null && selectedKeys.Count > 0)
+            {
+                for (int i = 0; i < _imagingGroupOptions.Length; i++)
+                {
+                    string optKey = _imagingGroupOptions[i].Key;
+                    for (int j = 0; j < selectedKeys.Count; j++)
+                    {
+                        if (!string.IsNullOrEmpty(selectedKeys[j]) &&
+                            string.Equals(selectedKeys[j].Trim(), optKey, StringComparison.OrdinalIgnoreCase))
+                        {
+                            wanted.Add(optKey);
+                            break;
+                        }
+                    }
+                }
+            }
+            if (wanted.Count == 0)
+            {
+                for (int i = 0; i < _imagingGroupOptions.Length; i++)
+                    wanted.Add(_imagingGroupOptions[i].Key);
+            }
+
+            HashSet<int> usedIndices = new HashSet<int>();
+            for (int w = 0; w < wanted.Count; w++)
+            {
+                string wantKey = wanted[w];
+                string displayName = wantKey;
+                for (int oi = 0; oi < _imagingGroupOptions.Length; oi++)
+                {
+                    if (_imagingGroupOptions[oi].Key == wantKey)
+                    {
+                        displayName = _imagingGroupOptions[oi].DisplayName;
+                        break;
+                    }
+                }
+
+                for (int ci = 0; ci < comboItems.Count; ci++)
+                {
+                    if (usedIndices.Contains(ci)) continue;
+                    string raw = comboItems[ci] ?? "";
+                    if (ClassifyComboItemGroupKey(raw) == wantKey)
+                    {
+                        usedIndices.Add(ci);
+                        result.Add(new MatchedComboGroup
+                        {
+                            Key = wantKey,
+                            DisplayName = displayName,
+                            ComboIndex = ci,
+                            RawComboText = raw
+                        });
+                    }
+                }
+            }
+            return result;
+        }
+
+        public static bool LooksLikeNoDataMessage(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return false;
+            string norm = UltrasoundClassifier.NormalizeText(msg);
+            return norm.IndexOf("khong co du lieu", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("khong tim thay du lieu", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("du lieu trong", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("no data", StringComparison.Ordinal) >= 0 ||
+                   norm.IndexOf("empty", StringComparison.Ordinal) >= 0;
+        }
+
+        private static bool DoesParsedPartMatchGroup(ParsedReportResult part, MatchedComboGroup target)
+        {
+            if (part == null || part.Records == null || part.Records.Count == 0)
+                return true;
+
+            string expectedNorm = NormalizeGroupComboKey(target.RawComboText);
+            string expectedBucket = "";
+            if (target.Key == "SA" || target.Key == "SA_TIM") expectedBucket = "Siêu âm";
+            else if (target.Key == "XQ" || target.Key == "XQ_KTS") expectedBucket = "X-Quang";
+            else if (target.Key == "CT") expectedBucket = "CT";
+            else if (target.Key == "MRI") expectedBucket = "MRI";
+
+            bool matchedTarget = false;
+            for (int i = 0; i < part.Records.Count; i++)
+            {
+                CaseRecord r = part.Records[i];
+                if (!UltrasoundClassifier.IsImagingBucket(r.GroupBucket))
+                    return false;
+                if (!matchedTarget)
+                {
+                    if (!string.IsNullOrEmpty(expectedNorm) &&
+                        string.Equals(NormalizeGroupComboKey(r.NhomDichVu), expectedNorm, StringComparison.Ordinal))
+                    {
+                        matchedTarget = true;
+                    }
+                    else if (!string.IsNullOrEmpty(expectedBucket) &&
+                             string.Equals(r.GroupBucket, expectedBucket, StringComparison.Ordinal))
+                    {
+                        matchedTarget = true;
+                    }
+                }
+            }
+            return matchedTarget;
+        }
+
+        public static bool CanUseHiddenFastReExportFiltered(
+            Rpt02Controls rpt,
+            string txtTimText,
+            string dateFromText,
+            string dateToText,
+            string nguoiDuyetText,
+            string trangThaiText,
+            DateTime fromDate,
+            DateTime toDate,
+            bool includeUnapproved)
+        {
+            if (rpt == null || !rpt.HasCoreParams || rpt.BtnExportHwnd == IntPtr.Zero || !rpt.BtnExportEnabled)
+                return false;
+            if ((txtTimText ?? "").IndexOf(ReportCode, StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+            if (!Win32Helper.MatchesDateDay(dateFromText, fromDate) ||
+                !Win32Helper.MatchesDateDay(dateToText, toDate))
+                return false;
+            if (!string.IsNullOrWhiteSpace(nguoiDuyetText))
+                return false;
+            if (rpt.TrangThaiDuyetComboHwnd != IntPtr.Zero)
+            {
+                if (includeUnapproved)
+                {
+                    if (!string.IsNullOrWhiteSpace(trangThaiText))
+                        return false;
+                }
+                else
+                {
+                    string stNorm = UltrasoundClassifier.NormalizeText(trangThaiText);
+                    if (stNorm.IndexOf("da duyet", StringComparison.Ordinal) < 0)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool SelectNhomDichVuItem(
+            IntPtr rootHwnd,
+            IntPtr comboHwnd,
+            IntPtr editHwnd,
+            IntPtr focusAfterHwnd,
+            int comboIndex,
+            string expectedRawText,
+            bool allowFocus)
+        {
+            if (comboHwnd == IntPtr.Zero || !Win32Helper.IsWindow(comboHwnd) || comboIndex < 0)
+                return false;
+
+            Win32Helper.SelectComboItem(comboHwnd, comboIndex);
+            Thread.Sleep(40);
+            int curIdx = Win32Helper.GetComboSelectedIndex(comboHwnd);
+
+            if (curIdx != comboIndex && allowFocus)
+            {
+                bool f1;
+                Win32Helper.TrySetFocusCrossThread(rootHwnd, comboHwnd, out f1);
+                Thread.Sleep(25);
+                Win32Helper.SelectComboItem(comboHwnd, comboIndex);
+                Thread.Sleep(40);
+                curIdx = Win32Helper.GetComboSelectedIndex(comboHwnd);
+            }
+
+            if (allowFocus && focusAfterHwnd != IntPtr.Zero && Win32Helper.IsWindow(focusAfterHwnd))
+            {
+                bool f2;
+                Win32Helper.TrySetFocusCrossThread(rootHwnd, focusAfterHwnd, out f2);
+                Thread.Sleep(40);
+                curIdx = Win32Helper.GetComboSelectedIndex(comboHwnd);
+            }
+
+            if (curIdx != comboIndex)
+                return false;
+
+            string expectedNorm = NormalizeGroupComboKey(expectedRawText);
+            string actualText = ReadComboEffectiveText(comboHwnd, editHwnd);
+            if (!string.IsNullOrEmpty(actualText) && !string.IsNullOrEmpty(expectedNorm))
+            {
+                return string.Equals(NormalizeGroupComboKey(actualText), expectedNorm, StringComparison.Ordinal);
+            }
+            return true;
+        }
+
         public static ParsedReportResult FetchReportFromHis(
             IntPtr preferredHisHwnd,
             DateTime fromDate,
@@ -688,6 +1085,35 @@ namespace HisStats
             Action<string> reportProgress,
             CancellationToken ct)
         {
+            return FetchReportFromHis(
+                preferredHisHwnd,
+                fromDate,
+                toDate,
+                includeUnapproved,
+                autoReturnTab,
+                enableHiddenFastExport,
+                isHotkeyBusyForPid,
+                exportFolder,
+                false,
+                null,
+                reportProgress,
+                ct);
+        }
+
+        public static ParsedReportResult FetchReportFromHis(
+            IntPtr preferredHisHwnd,
+            DateTime fromDate,
+            DateTime toDate,
+            bool includeUnapproved,
+            bool autoReturnTab,
+            bool enableHiddenFastExport,
+            Func<int, bool> isHotkeyBusyForPid,
+            string exportFolder,
+            bool filterImagingGroupsOnHis,
+            List<string> selectedImagingGroups,
+            Action<string> reportProgress,
+            CancellationToken ct)
+        {
             Action<string> progress = delegate(string msg)
             {
                 if (reportProgress != null) reportProgress(msg);
@@ -696,7 +1122,20 @@ namespace HisStats
             progress("Đang tìm cửa sổ eHospital...");
             LiveHisStatus status = InspectLiveHisReadOnly(preferredHisHwnd);
             if (!status.FoundHis)
+            {
+                if (Win32Helper.GetRunningHisPids().Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        "eHospital đang chạy nhưng đang bận/treo phản hồi (có thể đang xuất báo cáo khác hoặc truy vấn dữ liệu dài). " +
+                        "Vui lòng đợi eHospital hết xoay rồi thử lại.");
+                }
                 throw new InvalidOperationException("Không tìm thấy cửa sổ eHospital (BINHTHANH-PRODUCTION) đang mở.");
+            }
+
+            int rangeDays = Math.Max(1, (toDate.Date - fromDate.Date).Days + 1);
+            int idleTimeoutMs;
+            int hardMaxTimeoutMs;
+            ComputeExportTimeouts(fromDate, toDate, out idleTimeoutMs, out hardMaxTimeoutMs);
 
             int pid = status.Pid;
             IntPtr rootHwnd = status.RootHwnd;
@@ -729,14 +1168,14 @@ namespace HisStats
             if (!Directory.Exists(exportFolder))
                 Directory.CreateDirectory(exportFolder);
 
-            string outPath = Path.Combine(
-                exportFolder,
-                ReportCode + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".xlsx");
+            string batchStamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            string outPath = Path.Combine(exportFolder, ReportCode + "_" + batchStamp + ".xlsx");
             if (File.Exists(outPath))
             {
                 try { File.Delete(outPath); } catch { }
             }
 
+            List<string> tempPartFiles = new List<string>();
             bool parsedOk = false;
             bool switchedTab = false;
             try
@@ -768,7 +1207,108 @@ namespace HisStats
                         string hNguoi = ReadComboEffectiveText(hiddenRpt.NguoiDuyetComboHwnd, hiddenRpt.NguoiDuyetEditHwnd);
                         string hTrangThai = ReadComboEffectiveText(hiddenRpt.TrangThaiDuyetComboHwnd, hiddenRpt.TrangThaiDuyetEditHwnd);
 
-                        if (CanUseHiddenFastReExport(hiddenRpt, hTxtTim, hFrom, hTo, hNhom, hNguoi, hTrangThai, fromDate, toDate, includeUnapproved))
+                        if (filterImagingGroupsOnHis)
+                        {
+                            if (CanUseHiddenFastReExportFiltered(hiddenRpt, hTxtTim, hFrom, hTo, hNguoi, hTrangThai, fromDate, toDate, includeUnapproved))
+                            {
+                                List<string> hiddenComboItems = Win32Helper.ReadComboItems(hiddenRpt.NhomDichVuComboHwnd);
+                                List<MatchedComboGroup> hiddenTargets = MatchImagingComboItems(hiddenComboItems, selectedImagingGroups);
+                                if (hiddenTargets.Count > 0)
+                                {
+                                    List<ParsedReportResult> hiddenParts = new List<ParsedReportResult>();
+                                    bool tier1Aborted = false;
+                                    for (int ti = 0; ti < hiddenTargets.Count; ti++)
+                                    {
+                                        ct.ThrowIfCancellationRequested();
+                                        MatchedComboGroup target = hiddenTargets[ti];
+                                        string prefix = "[" + (ti + 1) + "/" + hiddenTargets.Count + " " + target.DisplayName + "] ";
+                                        if (!SelectNhomDichVuItem(rootHwnd, hiddenRpt.NhomDichVuComboHwnd, hiddenRpt.NhomDichVuEditHwnd, IntPtr.Zero, target.ComboIndex, target.RawComboText, false))
+                                        {
+                                            tier1Aborted = true;
+                                            break;
+                                        }
+
+                                        string partPath = Path.Combine(exportFolder, ReportCode + "_part" + (ti + 1) + "_" + batchStamp + ".xlsx");
+                                        if (File.Exists(partPath)) { try { File.Delete(partPath); } catch { } }
+                                        tempPartFiles.Add(partPath);
+
+                                        HashSet<IntPtr> beforeHiddenWins = new HashSet<IntPtr>(Win32Helper.GetTopLevelWindowsForPid(pid));
+                                        beforeHiddenWins.Add(rootHwnd);
+
+                                        progress(prefix + "Đang xuất nhanh trên tab ẩn...");
+                                        Win32Helper.ClickControlAsync(hiddenRpt.BtnExportHwnd);
+
+                                        bool sawHiddenResp;
+                                        ExportWaitOutcome outcomeHidden = WaitForExportAfterClick(
+                                            rootHwnd,
+                                            pid,
+                                            beforeHiddenWins,
+                                            partPath,
+                                            true,
+                                            (ti == 0 ? 2500 : 0),
+                                            rangeDays,
+                                            idleTimeoutMs,
+                                            hardMaxTimeoutMs,
+                                            true,
+                                            prefix,
+                                            progress,
+                                            ct,
+                                            out sawHiddenResp);
+
+                                        if (outcomeHidden == ExportWaitOutcome.NoResponse)
+                                        {
+                                            if (ti == 0)
+                                            {
+                                                _hiddenExportUnsupportedPids[pid] = true;
+                                                progress("Tab ẩn không phản hồi — tự chuyển sang xuất chuẩn...");
+                                            }
+                                            tier1Aborted = true;
+                                            break;
+                                        }
+
+                                        if (outcomeHidden == ExportWaitOutcome.NoData)
+                                        {
+                                            progress(prefix + "Không có dữ liệu — chuyển nhóm tiếp...");
+                                            continue;
+                                        }
+
+                                        string partSizeFast = "";
+                                        try { partSizeFast = DataCleanupHelper.FormatFileSize(new FileInfo(partPath).Length); } catch { }
+                                        progress(prefix + "Đang đọc dữ liệu" + (string.IsNullOrEmpty(partSizeFast) ? "" : " (" + partSizeFast + ")") + "...");
+                                        ParsedReportResult partParsed = RisExcelParser.ParseFile(partPath);
+                                        if (!DoesParsedPartMatchGroup(partParsed, target))
+                                        {
+                                            try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+                                            progress("Bộ lọc nhóm tab ẩn chưa khớp — tự chuyển sang xuất chuẩn...");
+                                            tier1Aborted = true;
+                                            break;
+                                        }
+                                        hiddenParts.Add(partParsed);
+                                        try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+                                    }
+
+                                    if (!tier1Aborted)
+                                    {
+                                        if (hiddenParts.Count == 0)
+                                        {
+                                            throw new InvalidOperationException(
+                                                "Không có dữ liệu CĐHA nào trong khoảng ngày " +
+                                                fromDate.ToString("dd/MM/yyyy") + " → " + toDate.ToString("dd/MM/yyyy") + ".");
+                                        }
+                                        ParsedReportResult mergedFast = RisExcelParser.MergeParsedReports(
+                                            hiddenParts, fromDate, toDate, loggedInDoctor, true, hiddenTargets.Count);
+                                        string mergedFastPath = Path.Combine(exportFolder, ReportCode + "_CDHA_" + batchStamp + ".xlsx");
+                                        outPath = mergedFastPath;
+                                        progress("Đang gộp " + hiddenParts.Count + " nhóm CĐHA (" + mergedFast.ParsedTotal + " ca)...");
+                                        RisExcelParser.WriteMergedRisReportXlsx(mergedFastPath, mergedFast);
+                                        mergedFast.SourceFilePath = mergedFastPath;
+                                        parsedOk = true;
+                                        return mergedFast;
+                                    }
+                                }
+                            }
+                        }
+                        else if (CanUseHiddenFastReExport(hiddenRpt, hTxtTim, hFrom, hTo, hNhom, hNguoi, hTrangThai, fromDate, toDate, includeUnapproved))
                         {
                             HashSet<IntPtr> beforeHiddenWins = new HashSet<IntPtr>(Win32Helper.GetTopLevelWindowsForPid(pid));
                             beforeHiddenWins.Add(rootHwnd);
@@ -777,21 +1317,27 @@ namespace HisStats
                             Win32Helper.ClickControlAsync(hiddenRpt.BtnExportHwnd);
 
                             bool sawHiddenResp;
-                            bool exportedHidden = WaitForExportAfterClick(
+                            ExportWaitOutcome outcomeHidden = WaitForExportAfterClick(
                                 rootHwnd,
                                 pid,
                                 beforeHiddenWins,
                                 outPath,
                                 true,
                                 2500,
-                                60000,
+                                rangeDays,
+                                idleTimeoutMs,
+                                hardMaxTimeoutMs,
+                                false,
+                                "",
                                 progress,
                                 ct,
                                 out sawHiddenResp);
 
-                            if (exportedHidden)
+                            if (outcomeHidden == ExportWaitOutcome.Exported)
                             {
-                                progress("Đang đọc và phân loại dữ liệu...");
+                                string sizeTextFast = "";
+                                try { sizeTextFast = DataCleanupHelper.FormatFileSize(new FileInfo(outPath).Length); } catch { }
+                                progress("Đang đọc và phân loại dữ liệu" + (string.IsNullOrEmpty(sizeTextFast) ? "" : " (" + sizeTextFast + ")") + "...");
                                 ParsedReportResult fastParsed = RisExcelParser.ParseFile(outPath);
                                 parsedOk = true;
                                 fastParsed.LoggedInDoctor = loggedInDoctor;
@@ -935,10 +1481,12 @@ namespace HisStats
 
                 string curNhom = ReadComboEffectiveText(rpt.NhomDichVuComboHwnd, rpt.NhomDichVuEditHwnd);
                 string curNguoi = ReadComboEffectiveText(rpt.NguoiDuyetComboHwnd, rpt.NguoiDuyetEditHwnd);
-                if (!string.IsNullOrWhiteSpace(curNhom) || !string.IsNullOrWhiteSpace(curNguoi))
+                if ((!filterImagingGroupsOnHis && !string.IsNullOrWhiteSpace(curNhom)) || !string.IsNullOrWhiteSpace(curNguoi))
                 {
-                    progress("Đang xóa lọc Nhóm dịch vụ & Người duyệt để lấy tất cả...");
-                    if (!string.IsNullOrWhiteSpace(curNhom))
+                    progress(filterImagingGroupsOnHis
+                        ? "Đang xóa lọc Người duyệt để lấy tất cả bác sĩ..."
+                        : "Đang xóa lọc Nhóm dịch vụ & Người duyệt để lấy tất cả...");
+                    if (!filterImagingGroupsOnHis && !string.IsNullOrWhiteSpace(curNhom))
                         Win32Helper.ClearComboAndEdit(rpt.NhomDichVuComboHwnd, rpt.NhomDichVuEditHwnd, focusAnchor);
                     if (!string.IsNullOrWhiteSpace(curNguoi))
                         Win32Helper.ClearComboAndEdit(rpt.NguoiDuyetComboHwnd, rpt.NguoiDuyetEditHwnd, focusAnchor);
@@ -973,7 +1521,101 @@ namespace HisStats
                 Thread.Sleep(80);
                 ct.ThrowIfCancellationRequested();
 
-                // Step 4: Click btnExport and wait for SaveFileDialog / output file
+                // Step 4A: Filtered multi-group export (skips ~86% non-imaging rows on HIS server)
+                if (filterImagingGroupsOnHis)
+                {
+                    List<string> visComboItems = Win32Helper.ReadComboItems(rpt.NhomDichVuComboHwnd);
+                    List<MatchedComboGroup> targets = MatchImagingComboItems(visComboItems, selectedImagingGroups);
+                    if (targets.Count == 0)
+                    {
+                        progress("Không khớp nhóm CĐHA trong danh sách HIS — chuyển sang xuất toàn bộ...");
+                        if (!string.IsNullOrWhiteSpace(ReadComboEffectiveText(rpt.NhomDichVuComboHwnd, rpt.NhomDichVuEditHwnd)))
+                            Win32Helper.ClearComboAndEdit(rpt.NhomDichVuComboHwnd, rpt.NhomDichVuEditHwnd, focusAnchor);
+                    }
+                    else
+                    {
+                        List<ParsedReportResult> parts = new List<ParsedReportResult>();
+                        for (int ti = 0; ti < targets.Count; ti++)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            MatchedComboGroup target = targets[ti];
+                            string prefix = "[" + (ti + 1) + "/" + targets.Count + " " + target.DisplayName + "] ";
+                            progress(prefix + "Đang chọn nhóm dịch vụ...");
+
+                            if (!SelectNhomDichVuItem(rootHwnd, rpt.NhomDichVuComboHwnd, rpt.NhomDichVuEditHwnd, focusAnchor, target.ComboIndex, target.RawComboText, true))
+                            {
+                                throw new InvalidOperationException("Không chọn được nhóm dịch vụ '" + target.DisplayName + "' trên màn hình báo cáo eHospital.");
+                            }
+                            Thread.Sleep(60);
+
+                            string partPath = Path.Combine(exportFolder, ReportCode + "_part" + (ti + 1) + "_" + batchStamp + ".xlsx");
+                            if (File.Exists(partPath)) { try { File.Delete(partPath); } catch { } }
+                            tempPartFiles.Add(partPath);
+
+                            HashSet<IntPtr> beforePartWins = new HashSet<IntPtr>(Win32Helper.GetTopLevelWindowsForPid(pid));
+                            beforePartWins.Add(rootHwnd);
+
+                            progress(prefix + "Đang bấm 'Xuất excel'...");
+                            Win32Helper.ClickControlAsync(rpt.BtnExportHwnd);
+
+                            bool sawPartResp;
+                            ExportWaitOutcome partOutcome = WaitForExportAfterClick(
+                                rootHwnd,
+                                pid,
+                                beforePartWins,
+                                partPath,
+                                enableHiddenFastExport,
+                                0,
+                                rangeDays,
+                                idleTimeoutMs,
+                                hardMaxTimeoutMs,
+                                true,
+                                prefix,
+                                progress,
+                                ct,
+                                out sawPartResp);
+
+                            if (partOutcome == ExportWaitOutcome.NoData)
+                            {
+                                progress(prefix + "Không có dữ liệu — chuyển nhóm tiếp...");
+                                continue;
+                            }
+
+                            string partSize = "";
+                            try { partSize = DataCleanupHelper.FormatFileSize(new FileInfo(partPath).Length); } catch { }
+                            progress(prefix + "Đang đọc dữ liệu" + (string.IsNullOrEmpty(partSize) ? "" : " (" + partSize + ")") + "...");
+                            ParsedReportResult partParsed = RisExcelParser.ParseFile(partPath);
+                            parts.Add(partParsed);
+                            try { if (File.Exists(partPath)) File.Delete(partPath); } catch { }
+                        }
+
+                        // Best-effort clear NhomDichVu so eHospital stays clean
+                        try
+                        {
+                            Win32Helper.ClearComboAndEdit(rpt.NhomDichVuComboHwnd, rpt.NhomDichVuEditHwnd, focusAnchor);
+                        }
+                        catch { }
+
+                        if (parts.Count == 0)
+                        {
+                            throw new InvalidOperationException(
+                                "Không có dữ liệu CĐHA nào trong khoảng ngày " +
+                                fromDate.ToString("dd/MM/yyyy") + " → " + toDate.ToString("dd/MM/yyyy") + ".");
+                        }
+
+                        ParsedReportResult merged = RisExcelParser.MergeParsedReports(
+                            parts, fromDate, toDate, loggedInDoctor, false, targets.Count);
+                        string mergedPath = Path.Combine(exportFolder, ReportCode + "_CDHA_" + batchStamp + ".xlsx");
+                        outPath = mergedPath;
+                        progress("Đang gộp " + parts.Count + " nhóm CĐHA (" + merged.ParsedTotal + " ca)...");
+                        RisExcelParser.WriteMergedRisReportXlsx(mergedPath, merged);
+                        merged.SourceFilePath = mergedPath;
+                        parsedOk = true;
+                        return merged;
+                    }
+                }
+
+                // Step 4B: Standard single unfiltered export
                 HashSet<IntPtr> beforeWins = new HashSet<IntPtr>(Win32Helper.GetTopLevelWindowsForPid(pid));
                 beforeWins.Add(rootHwnd);
 
@@ -988,12 +1630,18 @@ namespace HisStats
                     outPath,
                     enableHiddenFastExport,
                     0,
-                    60000,
+                    rangeDays,
+                    idleTimeoutMs,
+                    hardMaxTimeoutMs,
+                    false,
+                    "",
                     progress,
                     ct,
                     out sawResp);
 
-                progress("Đang đọc và phân loại dữ liệu...");
+                string sizeText = "";
+                try { sizeText = DataCleanupHelper.FormatFileSize(new FileInfo(outPath).Length); } catch { }
+                progress("Đang đọc và phân loại dữ liệu" + (string.IsNullOrEmpty(sizeText) ? "" : " (" + sizeText + ")") + "...");
                 ParsedReportResult parsed = RisExcelParser.ParseFile(outPath);
                 parsedOk = true;
                 parsed.LoggedInDoctor = loggedInDoctor;
@@ -1002,12 +1650,21 @@ namespace HisStats
             }
             finally
             {
+                for (int pi = 0; pi < tempPartFiles.Count; pi++)
+                {
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(tempPartFiles[pi]) && File.Exists(tempPartFiles[pi]))
+                            File.Delete(tempPartFiles[pi]);
+                    }
+                    catch { }
+                }
                 if (!parsedOk && !string.IsNullOrEmpty(outPath) && File.Exists(outPath))
                 {
                     try
                     {
                         FileInfo fi = new FileInfo(outPath);
-                        if (fi.Length == 0 || !CanOpenFileRead(outPath))
+                        if (fi.Length == 0 || !IsExcelFileWriteComplete(outPath))
                             File.Delete(outPath);
                     }
                     catch
@@ -1042,45 +1699,69 @@ namespace HisStats
                    FindSaveDialogSaveButton(dlgCtrls) != null;
         }
 
-        private static bool WaitForExportAfterClick(
+        private static ExportWaitOutcome WaitForExportAfterClick(
             IntPtr rootHwnd,
             int pid,
             HashSet<IntPtr> beforeWins,
             string outPath,
             bool useCloak,
             int initialResponseTimeoutMs,
+            int rangeDays,
             int totalTimeoutMs,
+            int hardMaxMs,
+            bool allowNoData,
+            string progressPrefix,
             Action<string> progress,
             CancellationToken ct,
             out bool sawResponse)
         {
+            string pfx = progressPrefix ?? "";
             sawResponse = false;
             bool savedDialogHandled = false;
             HashSet<IntPtr> handledDialogs = new HashSet<IntPtr>();
-            int hardMaxMs = Math.Max(totalTimeoutMs * 2, 120000);
+            if (hardMaxMs < totalTimeoutMs) hardMaxMs = totalTimeoutMs;
             Stopwatch totalSw = Stopwatch.StartNew();
             Stopwatch idleSw = Stopwatch.StartNew();
-            const int pollMs = 70;
+            long lastFileSize = -1;
+            int fileStableTicks = 0;
+            long lastProgressMs = 0;
 
             while (idleSw.ElapsedMilliseconds < totalTimeoutMs && totalSw.ElapsedMilliseconds < hardMaxMs)
             {
                 ct.ThrowIfCancellationRequested();
+                int pollMs = totalSw.ElapsedMilliseconds < 5000 ? 70 : 250;
                 Thread.Sleep(pollMs);
 
                 if (savedDialogHandled && File.Exists(outPath))
                 {
-                    long sz1 = 0;
-                    try { sz1 = new FileInfo(outPath).Length; } catch { sz1 = 0; }
-                    if (sz1 > 1024)
+                    long curSize = 0;
+                    try { curSize = new FileInfo(outPath).Length; } catch { curSize = 0; }
+                    if (curSize > 0 && curSize != lastFileSize)
                     {
-                        Thread.Sleep(120);
-                        long sz2 = 0;
-                        try { sz2 = new FileInfo(outPath).Length; } catch { sz2 = 0; }
-                        if (sz2 == sz1 && CanOpenFileRead(outPath))
-                        {
-                            return true;
-                        }
+                        lastFileSize = curSize;
+                        fileStableTicks = 0;
+                        if (totalSw.ElapsedMilliseconds < hardMaxMs)
+                            idleSw.Restart();
                     }
+                    else if (curSize >= 256 && curSize == lastFileSize)
+                    {
+                        fileStableTicks++;
+                        if (fileStableTicks >= 2 && IsExcelFileWriteComplete(outPath))
+                        {
+                            return ExportWaitOutcome.Exported;
+                        }
+                        if (totalSw.ElapsedMilliseconds < hardMaxMs)
+                            idleSw.Restart();
+                    }
+                }
+
+                // If main eHospital window is busy/unresponsive running a heavy query, keep waiting under hardMaxMs
+                bool rootBusy = Win32Helper.IsWindow(rootHwnd) && !Win32Helper.IsWindowResponsive(rootHwnd, 100);
+                if (rootBusy)
+                {
+                    sawResponse = true;
+                    if (totalSw.ElapsedMilliseconds < hardMaxMs)
+                        idleSw.Restart();
                 }
 
                 List<IntPtr> topWins = Win32Helper.GetTopLevelWindowsForPid(pid);
@@ -1090,8 +1771,17 @@ namespace HisStats
                     if (w == rootHwnd || beforeWins.Contains(w) || handledDialogs.Contains(w)) continue;
                     if (!Win32Helper.IsWindow(w) || !Win32Helper.IsWindowVisible(w)) continue;
 
+                    bool winBusy = !Win32Helper.IsWindowResponsive(w, 80);
                     string cls = Win32Helper.GetWindowClassName(w);
                     string title = (Win32Helper.GetWindowTextFast(w) ?? "").Trim();
+
+                    if (winBusy)
+                    {
+                        sawResponse = true;
+                        if (totalSw.ElapsedMilliseconds < hardMaxMs)
+                            idleSw.Restart();
+                        continue;
+                    }
 
                     // Handle standard SaveFileDialog (#32770)
                     if (cls == "#32770" && !savedDialogHandled)
@@ -1103,7 +1793,7 @@ namespace HisStats
                         {
                             sawResponse = true;
                             idleSw.Restart();
-                            progress("Đang lưu file Excel tạm...");
+                            progress(pfx + "Đang lưu file Excel tạm...");
                             using (ScopedSaveDialogCloak cloak = new ScopedSaveDialogCloak(w, useCloak))
                             {
                                 Win32Helper.SetEditTextReliable(fileEdit.Hwnd, outPath);
@@ -1130,7 +1820,7 @@ namespace HisStats
                     }
 
                     List<ControlInfo> cs = Win32Helper.ScanWindowControls(w, pid, 40, true);
-                    if (IsLoadingWindow(title, cs))
+                    if (IsLoadingWindow(cls, title, cs))
                     {
                         sawResponse = true;
                         if (totalSw.ElapsedMilliseconds < hardMaxMs)
@@ -1142,46 +1832,103 @@ namespace HisStats
                     if (cls == "#32770" || IsBubbleForm(cs))
                     {
                         sawResponse = true;
-                        ControlInfo yesBtn = FindButtonByText(cs, "Yes", "Có");
-                        if (savedDialogHandled && yesBtn != null && !LooksLikeErrorMessage(msgText))
+                        if (!savedDialogHandled && allowNoData && LooksLikeNoDataMessage(msgText))
                         {
-                            Win32Helper.ClickControlAsync(yesBtn.Hwnd);
+                            ControlInfo dismissBtn = FindButtonByText(cs, "OK", "Đồng ý", "Yes", "Có", "Close", "Đóng");
+                            if (dismissBtn != null)
+                                Win32Helper.ClickControlAsync(dismissBtn.Hwnd);
+                            int ndWait = 0;
+                            while (ndWait < 280 && Win32Helper.IsWindow(w) && Win32Helper.IsWindowVisible(w))
+                            {
+                                Thread.Sleep(40);
+                                ndWait += 40;
+                            }
                             handledDialogs.Add(w);
-                            idleSw.Restart();
-                            continue;
+                            return ExportWaitOutcome.NoData;
                         }
 
-                        ControlInfo okBtn = FindButtonByText(cs, "OK", "Đồng ý");
-                        if (savedDialogHandled && okBtn != null && !LooksLikeErrorMessage(msgText))
+                        if (savedDialogHandled && !LooksLikeErrorMessage(msgText))
                         {
-                            Win32Helper.ClickControlAsync(okBtn.Hwnd);
-                            handledDialogs.Add(w);
-                            idleSw.Restart();
-                            continue;
+                            if (IsOpenExportedFilePrompt(msgText))
+                            {
+                                ControlInfo noBtn = FindButtonByText(cs, "No", "Không", "&No", "&Không", "Cancel", "Hủy", "&Cancel");
+                                if (noBtn != null)
+                                {
+                                    Win32Helper.ClickControlAsync(noBtn.Hwnd);
+                                    handledDialogs.Add(w);
+                                    idleSw.Restart();
+                                    continue;
+                                }
+                            }
+
+                            ControlInfo yesBtn = FindButtonByText(cs, "Yes", "Có", "&Yes", "&Có");
+                            if (yesBtn != null)
+                            {
+                                Win32Helper.ClickControlAsync(yesBtn.Hwnd);
+                                handledDialogs.Add(w);
+                                idleSw.Restart();
+                                continue;
+                            }
+
+                            ControlInfo okBtn = FindButtonByText(cs, "OK", "Đồng ý");
+                            if (okBtn != null)
+                            {
+                                Win32Helper.ClickControlAsync(okBtn.Hwnd);
+                                handledDialogs.Add(w);
+                                idleSw.Restart();
+                                continue;
+                            }
                         }
 
                         if (!string.IsNullOrEmpty(msgText) && (LooksLikeErrorMessage(msgText) || !savedDialogHandled))
                         {
-                            if (okBtn != null) Win32Helper.ClickControlAsync(okBtn.Hwnd);
+                            ControlInfo errOkBtn = FindButtonByText(cs, "OK", "Đồng ý");
+                            if (errOkBtn != null) Win32Helper.ClickControlAsync(errOkBtn.Hwnd);
                             throw new InvalidOperationException("eHospital báo lỗi khi xuất báo cáo: " + msgText);
                         }
                     }
                 }
 
+                if (totalSw.ElapsedMilliseconds >= 1500 && (totalSw.ElapsedMilliseconds - lastProgressMs) >= 1000)
+                {
+                    lastProgressMs = totalSw.ElapsedMilliseconds;
+                    string elapsedTxt = FormatElapsedMmSs(totalSw.Elapsed);
+                    if (savedDialogHandled)
+                    {
+                        if (lastFileSize > 0)
+                        {
+                            progress(pfx + "eHospital đang ghi file Excel (" + DataCleanupHelper.FormatFileSize(lastFileSize) + ") — " + elapsedTxt + " (bấm 'Hủy' để dừng)");
+                        }
+                        else
+                        {
+                            progress(pfx + "eHospital đang xuất báo cáo " + rangeDays + " ngày — " + elapsedTxt + " (bấm 'Hủy' để dừng)");
+                        }
+                    }
+                    else
+                    {
+                        progress(pfx + "Đang chờ eHospital xử lý báo cáo " + rangeDays + " ngày — " + elapsedTxt + " (bấm 'Hủy' để dừng)");
+                    }
+                }
+
                 if (initialResponseTimeoutMs > 0 && !sawResponse && totalSw.ElapsedMilliseconds >= initialResponseTimeoutMs)
                 {
-                    return false;
+                    return ExportWaitOutcome.NoResponse;
                 }
             }
 
-            if (!File.Exists(outPath))
+            if (savedDialogHandled && IsExcelFileWriteComplete(outPath))
+                return ExportWaitOutcome.Exported;
+
+            string finalElapsed = FormatElapsedMmSs(totalSw.Elapsed);
+            if (File.Exists(outPath))
             {
                 throw new TimeoutException(
-                    savedDialogHandled
-                        ? "Đã bấm Lưu nhưng file Excel chưa xuất xong sau 60 giây."
-                        : "Quá thời gian chờ hộp thoại lưu file Excel từ eHospital (60 giây).");
+                    pfx + "Đã chờ " + finalElapsed + " (" + rangeDays + " ngày) nhưng file Excel vẫn chưa ghi xong hoặc đang bị chương trình khác khóa.");
             }
-            return true;
+            throw new TimeoutException(
+                savedDialogHandled
+                    ? (pfx + "Đã bấm Lưu nhưng file Excel chưa xuất xong sau " + finalElapsed + " (" + rangeDays + " ngày).")
+                    : (pfx + "Quá thời gian chờ hộp thoại lưu file Excel từ eHospital sau " + finalElapsed + " (" + rangeDays + " ngày)."));
         }
 
         public static bool TryFindMenuReportItemReadOnly(IntPtr rootHwnd, int pid)
@@ -1468,18 +2215,26 @@ namespace HisStats
             return false;
         }
 
-        private static bool IsLoadingWindow(string title, List<ControlInfo> controls)
+        private static bool IsLoadingWindow(string cls, string title, List<ControlInfo> controls)
         {
+            string c = cls ?? "";
+            if (c.IndexOf("WaitForm", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                c.IndexOf("GlassPanel", StringComparison.OrdinalIgnoreCase) >= 0)
+                return true;
             if (title.IndexOf("Please Wait", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 title.IndexOf("Loading", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                title.IndexOf("Vui lòng đợi", StringComparison.OrdinalIgnoreCase) >= 0)
+                title.IndexOf("Vui lòng đợi", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                title.IndexOf("Đang xử lý", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                title.IndexOf("Đang tải", StringComparison.OrdinalIgnoreCase) >= 0)
                 return true;
             for (int i = 0; i < controls.Count; i++)
             {
                 string t = (controls[i].Text ?? "").Trim();
                 if (t.IndexOf("Loading ...", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     t.IndexOf("Please Wait", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    t.IndexOf("Vui lòng đợi", StringComparison.OrdinalIgnoreCase) >= 0)
+                    t.IndexOf("Vui lòng đợi", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    t.IndexOf("Đang xử lý", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    t.IndexOf("Đang tải", StringComparison.OrdinalIgnoreCase) >= 0)
                     return true;
             }
             return false;
@@ -1513,21 +2268,6 @@ namespace HisStats
                    norm.IndexOf("khong the", StringComparison.Ordinal) >= 0 ||
                    norm.IndexOf("khong tim thay", StringComparison.Ordinal) >= 0 ||
                    norm.IndexOf("error", StringComparison.Ordinal) >= 0;
-        }
-
-        private static bool CanOpenFileRead(string path)
-        {
-            try
-            {
-                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                {
-                    return fs.Length > 0;
-                }
-            }
-            catch
-            {
-                return false;
-            }
         }
     }
 }

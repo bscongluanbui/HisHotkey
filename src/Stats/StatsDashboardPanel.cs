@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -59,6 +60,215 @@ namespace HisStats
             {
                 if (_headerFont != null) _headerFont.Dispose();
                 if (_cellFont != null) _cellFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    public class ModernTabControl : TabControl
+    {
+        private readonly float _dpiScale;
+        private readonly Font _tabFont;
+        private readonly Font _tabBoldFont;
+        private int _hoverIndex = -1;
+
+        private int S(int px)
+        {
+            return (int)Math.Round(px * _dpiScale);
+        }
+
+        public ModernTabControl(float dpiScale, float fontSizePt)
+        {
+            _dpiScale = (dpiScale >= 0.9f && dpiScale <= 4.0f) ? dpiScale : 1f;
+            SetStyle(
+                ControlStyles.UserPaint |
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+            UpdateStyles();
+
+            _tabFont = new Font("Segoe UI", fontSizePt, FontStyle.Regular);
+            _tabBoldFont = new Font("Segoe UI", fontSizePt, FontStyle.Bold);
+            Font = _tabBoldFont;
+            SizeMode = TabSizeMode.Normal;
+            Padding = new Point(S(14), S(7));
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int found = -1;
+            for (int i = 0; i < TabCount; i++)
+            {
+                try
+                {
+                    if (GetTabRect(i).Contains(e.Location))
+                    {
+                        found = i;
+                        break;
+                    }
+                }
+                catch { }
+            }
+            if (found != _hoverIndex)
+            {
+                _hoverIndex = found;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hoverIndex != -1)
+            {
+                _hoverIndex = -1;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            using (SolidBrush bg = new SolidBrush(Color.FromArgb(241, 245, 249)))
+                g.FillRectangle(bg, ClientRectangle);
+
+            if (TabCount == 0)
+                return;
+
+            Rectangle pageRect = DisplayRectangle;
+            int barTop = Math.Max(0, pageRect.Top - S(2));
+            int accentH = Math.Max(2, S(2));
+
+            // Content panel background & border
+            Rectangle frameRect = new Rectangle(
+                Math.Max(0, pageRect.Left - 1),
+                barTop,
+                Math.Max(2, ClientRectangle.Width - Math.Max(0, pageRect.Left - 1) - 1),
+                Math.Max(2, ClientRectangle.Height - barTop - 1));
+            using (SolidBrush whiteBr = new SolidBrush(Color.White))
+                g.FillRectangle(whiteBr, frameRect);
+            using (Pen borderPen = new Pen(Color.FromArgb(203, 213, 225), 1f))
+                g.DrawRectangle(borderPen, frameRect.Left, frameRect.Top, frameRect.Width, frameRect.Height);
+
+            // Vibrant accent bar anchoring the active tab
+            using (SolidBrush accentBr = new SolidBrush(Color.FromArgb(2, 132, 199)))
+                g.FillRectangle(accentBr, 0, barTop, ClientRectangle.Width, accentH);
+
+            // Draw inactive tabs first, then active tab on top
+            for (int i = 0; i < TabCount; i++)
+            {
+                if (i == SelectedIndex) continue;
+                DrawSingleTab(g, i, barTop, false, i == _hoverIndex);
+            }
+            if (SelectedIndex >= 0 && SelectedIndex < TabCount)
+            {
+                DrawSingleTab(g, SelectedIndex, barTop, true, false);
+            }
+        }
+
+        private void DrawSingleTab(Graphics g, int index, int barTop, bool isSelected, bool isHovered)
+        {
+            Rectangle raw;
+            try { raw = GetTabRect(index); }
+            catch { return; }
+            if (raw.Width <= 2 || raw.Height <= 2) return;
+
+            int gap = Math.Max(1, S(2));
+            Rectangle r;
+            Color fill;
+            Color border;
+            Color textColor;
+            Font useFont;
+
+            if (isSelected)
+            {
+                r = new Rectangle(
+                    raw.Left + gap,
+                    raw.Top,
+                    Math.Max(4, raw.Width - gap * 2),
+                    Math.Max(4, barTop - raw.Top + Math.Max(2, S(2))));
+                fill = Color.FromArgb(2, 132, 199);
+                border = Color.FromArgb(3, 105, 161);
+                textColor = Color.White;
+                useFont = _tabBoldFont;
+            }
+            else if (isHovered)
+            {
+                r = new Rectangle(
+                    raw.Left + gap,
+                    raw.Top + S(2),
+                    Math.Max(4, raw.Width - gap * 2),
+                    Math.Max(4, barTop - raw.Top - S(2)));
+                fill = Color.FromArgb(224, 242, 254);
+                border = Color.FromArgb(125, 211, 252);
+                textColor = Color.FromArgb(3, 105, 161);
+                useFont = _tabFont;
+            }
+            else
+            {
+                r = new Rectangle(
+                    raw.Left + gap,
+                    raw.Top + S(2),
+                    Math.Max(4, raw.Width - gap * 2),
+                    Math.Max(4, barTop - raw.Top - S(2)));
+                fill = Color.FromArgb(226, 232, 240);
+                border = Color.FromArgb(203, 213, 225);
+                textColor = Color.FromArgb(51, 65, 85);
+                useFont = _tabFont;
+            }
+
+            using (GraphicsPath path = CreateTopRoundedRect(r, S(5)))
+            {
+                using (SolidBrush br = new SolidBrush(fill))
+                    g.FillPath(br, path);
+                using (Pen pen = new Pen(border, 1f))
+                    g.DrawPath(pen, path);
+            }
+
+            Rectangle textRect = new Rectangle(r.Left + S(4), r.Top, Math.Max(4, r.Width - S(8)), r.Height - (isSelected ? S(1) : 0));
+            string title = TabPages[index].Text ?? "";
+            TextRenderer.DrawText(
+                g,
+                title,
+                useFont,
+                textRect,
+                textColor,
+                TextFormatFlags.HorizontalCenter |
+                TextFormatFlags.VerticalCenter |
+                TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis |
+                TextFormatFlags.NoPrefix);
+        }
+
+        private static GraphicsPath CreateTopRoundedRect(Rectangle bounds, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int maxR = Math.Min(bounds.Width, bounds.Height) / 2;
+            int r = Math.Max(0, Math.Min(radius, maxR));
+            if (r <= 0)
+            {
+                path.AddRectangle(bounds);
+                return path;
+            }
+            int d = r * 2;
+            path.AddArc(bounds.Left, bounds.Top, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Top, d, d, 270, 90);
+            path.AddLine(bounds.Right, bounds.Bottom, bounds.Left, bounds.Bottom);
+            path.CloseFigure();
+            return path;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_tabFont != null) _tabFont.Dispose();
+                if (_tabBoldFont != null) _tabBoldFont.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -132,6 +342,8 @@ namespace HisStats
         private string _loggedInDoctor = "";
         private string _selectedDoctorBreakdown = "";
         private string _selectedDoctorCategoryFilter = "";
+        private string _selectedUsDocBreakdown = "";
+        private string _selectedUsDocCatFilter = "";
         private string _selectedUsTypeDrilldown = "";
         private string _selectedXqTypeDrilldown = "";
         private string _selectedDailyDateKey = "";
@@ -144,6 +356,8 @@ namespace HisStats
         private Button _btnFetchHis;
         private Button _btnCancelFetch;
         private Button _btnOpenExcel;
+        private CheckBox _chkFilterCdhaOnHis;
+        private Button _btnPickCdhaGroups;
         private Panel _pnlExportTime;
         private Label _lblExportTime;
         private ToolTip _exportTimeToolTip;
@@ -186,6 +400,16 @@ namespace HisStats
         private BufferedDataGridView _gridDoctorHourlyDetail;
         private StatsChartsPanel _doctorChartsPanel;
         private int _selectedDoctorHourFilter = -1;
+
+        private Panel _pnlUsDocListView;
+        private BufferedDataGridView _gridUsDoctors;
+        private Label _lblUsDocTotalBar;
+        private Panel _pnlUsDocDetailView;
+        private Label _lblUsDocDetailHeader;
+        private BufferedDataGridView _gridUsDocCategorySummary;
+        private Label _lblUsDocSvcHeader;
+        private Button _btnResetUsDocCatFilter;
+        private BufferedDataGridView _gridUsDocDetail;
 
         private BufferedDataGridView _gridMatrix;
         private Label _lblMatrixTotalBar;
@@ -452,6 +676,33 @@ namespace HisStats
             _btnFetchHis.Click += delegate { StartFetchFromHis(); };
             cardFetch.Controls.Add(_btnFetchHis);
 
+            // Row 1.5 (left of export badge): Fast HIS-side CĐHA imaging group filter
+            _chkFilterCdhaOnHis = new CheckBox();
+            _chkFilterCdhaOnHis.Text = "Chỉ xuất nhóm CĐHA (nhanh)";
+            _chkFilterCdhaOnHis.AutoSize = true;
+            _chkFilterCdhaOnHis.Checked = _config.FilterImagingGroupsOnHis;
+            _chkFilterCdhaOnHis.Location = new Point(S(10), S(42));
+            _chkFilterCdhaOnHis.ForeColor = Color.FromArgb(15, 118, 110);
+            _chkFilterCdhaOnHis.CheckedChanged += delegate
+            {
+                _config.FilterImagingGroupsOnHis = _chkFilterCdhaOnHis.Checked;
+                _config.Save();
+                if (_btnPickCdhaGroups != null)
+                    _btnPickCdhaGroups.Enabled = _config.FilterImagingGroupsOnHis && !_isFetching;
+            };
+            cardFetch.Controls.Add(_chkFilterCdhaOnHis);
+
+            _btnPickCdhaGroups = CreateFlatChip(FormatCdhaGroupButtonText(), S(104));
+            _btnPickCdhaGroups.Height = S(24);
+            _btnPickCdhaGroups.Enabled = _config.FilterImagingGroupsOnHis;
+            _btnPickCdhaGroups.Click += delegate { ShowCdhaGroupPickerDropdown(); };
+            cardFetch.Controls.Add(_btnPickCdhaGroups);
+
+            _chkFilterCdhaOnHis.Resize += delegate { PositionCdhaGroupPicker(); };
+            _chkFilterCdhaOnHis.HandleCreated += delegate { PositionCdhaGroupPicker(); };
+            cardFetch.Resize += delegate { PositionCdhaGroupPicker(); };
+            PositionCdhaGroupPicker();
+
             // Export timestamp badge directly below "Lấy dữ liệu từ HIS"
             _pnlExportTime = new Panel();
             _pnlExportTime.Location = new Point(cardFetch.Width - S(314), S(39));
@@ -638,6 +889,9 @@ namespace HisStats
             _exportTimeToolTip.SetToolTip(
                 _chkFastHiddenExport,
                 "Bấm xuất trực tiếp trên tab THỰC THI BÁO CÁO ẩn khi cùng ngày (không nhảy tab, không giật focus). Tự chuyển về xuất chuẩn khi đổi ngày.");
+            string cdhaTip = "Lọc trước theo từng nhóm dịch vụ CĐHA ngay trên eHospital để bỏ qua ~86% dòng Xét nghiệm, Điện tim, Nội soi..., giúp xuất 2 tuần / 1 tháng nhanh hơn nhiều.";
+            _exportTimeToolTip.SetToolTip(_chkFilterCdhaOnHis, cdhaTip);
+            _exportTimeToolTip.SetToolTip(_btnPickCdhaGroups, "Chọn các nhóm dịch vụ CĐHA cần xuất từ eHospital (tối thiểu 1 nhóm).");
 
             UpdateExportTimeBadge();
 
@@ -674,12 +928,12 @@ namespace HisStats
             Controls.Add(pnlMain);
             pnlMain.BringToFront();
 
-            _tabs = new TabControl();
+            _tabs = new ModernTabControl(_dpiScale, 9.25F);
             _tabs.Dock = DockStyle.Fill;
-            _tabs.Font = new Font("Segoe UI", 9.25F, FontStyle.Regular);
             pnlMain.Controls.Add(_tabs);
 
             BuildTabDoctors();
+            BuildTabUltrasoundByDoctor();
             BuildTabMatrix();
             BuildTabUltrasound();
             BuildTabXQuang();
@@ -759,9 +1013,8 @@ namespace HisStats
             btnCopyDoc.Click += delegate { CopyDoctorDetailToClipboard(); };
             pnlBackBar.Controls.Add(btnCopyDoc);
 
-            _doctorDetailTabs = new TabControl();
+            _doctorDetailTabs = new ModernTabControl(_dpiScale, 8.75F);
             _doctorDetailTabs.Dock = DockStyle.Fill;
-            _doctorDetailTabs.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
             _pnlDoctorDetailView.Controls.Add(_doctorDetailTabs);
             _doctorDetailTabs.BringToFront();
 
@@ -923,6 +1176,150 @@ namespace HisStats
             tabDocChart.Controls.Add(_doctorChartsPanel);
 
             _doctorDetailTabs.TabPages.Add(tabDocChart);
+
+            _tabs.TabPages.Add(tab);
+        }
+
+        private void BuildTabUltrasoundByDoctor()
+        {
+            TabPage tab = new TabPage("Siêu âm theo Bác sĩ");
+            tab.BackColor = Color.White;
+            tab.Padding = new Padding(8);
+
+            // Panel 1: Ultrasound doctor summary list (default view)
+            _pnlUsDocListView = new Panel();
+            _pnlUsDocListView.Dock = DockStyle.Fill;
+            tab.Controls.Add(_pnlUsDocListView);
+
+            Panel pnlHint = new Panel();
+            pnlHint.Dock = DockStyle.Top;
+            pnlHint.Height = S(26);
+            pnlHint.BackColor = Color.FromArgb(248, 250, 252);
+            _pnlUsDocListView.Controls.Add(pnlHint);
+
+            Label lblHint = new Label();
+            lblHint.Text = "Bấm vào 1 bác sĩ để xem chi tiết các loại siêu âm & dịch vụ HIS của bác sĩ đó";
+            lblHint.Font = new Font("Segoe UI", 8.5F, FontStyle.Italic);
+            lblHint.ForeColor = Color.FromArgb(71, 85, 105);
+            lblHint.AutoSize = true;
+            lblHint.Location = new Point(6, 5);
+            pnlHint.Controls.Add(lblHint);
+
+            Panel pnlTotal = new Panel();
+            pnlTotal.Dock = DockStyle.Bottom;
+            pnlTotal.Height = S(30);
+            pnlTotal.BackColor = Color.FromArgb(241, 245, 249);
+            pnlTotal.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Color.FromArgb(203, 213, 225)))
+                    e.Graphics.DrawLine(p, 0, 0, pnlTotal.Width, 0);
+            };
+            _pnlUsDocListView.Controls.Add(pnlTotal);
+
+            _lblUsDocTotalBar = new Label();
+            _lblUsDocTotalBar.Text = "TỔNG SIÊU ÂM: 0 ca";
+            _lblUsDocTotalBar.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            _lblUsDocTotalBar.ForeColor = Color.FromArgb(15, 23, 42);
+            _lblUsDocTotalBar.Dock = DockStyle.Fill;
+            _lblUsDocTotalBar.TextAlign = ContentAlignment.MiddleLeft;
+            _lblUsDocTotalBar.Padding = new Padding(8, 0, 8, 0);
+            _lblUsDocTotalBar.AutoEllipsis = true;
+            pnlTotal.Controls.Add(_lblUsDocTotalBar);
+
+            _gridUsDoctors = new BufferedDataGridView(_dpiScale);
+            _gridUsDoctors.Dock = DockStyle.Fill;
+            _gridUsDoctors.Cursor = Cursors.Hand;
+            _gridUsDoctors.ColumnHeadersHeight = S(40);
+            _gridUsDoctors.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.True;
+            _gridUsDoctors.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            _gridUsDoctors.CellClick += OnUsDoctorGridCellClick;
+            _gridUsDoctors.CellFormatting += OnUsDoctorGridCellFormatting;
+            _pnlUsDocListView.Controls.Add(_gridUsDoctors);
+            _gridUsDoctors.BringToFront();
+
+            // Panel 2: Single-doctor ultrasound detail view (hidden until a doctor is clicked)
+            _pnlUsDocDetailView = new Panel();
+            _pnlUsDocDetailView.Dock = DockStyle.Fill;
+            _pnlUsDocDetailView.Visible = false;
+            tab.Controls.Add(_pnlUsDocDetailView);
+
+            Panel pnlBackBar = new Panel();
+            pnlBackBar.Dock = DockStyle.Top;
+            pnlBackBar.Height = S(40);
+            pnlBackBar.Width = ClientSize.Width - 50;
+            pnlBackBar.BackColor = Color.FromArgb(248, 250, 252);
+            _pnlUsDocDetailView.Controls.Add(pnlBackBar);
+
+            Button btnBack = CreateButton("← Quay lại danh sách BS siêu âm", Color.FromArgb(2, 132, 199), S(216), S(28));
+            btnBack.Location = new Point(S(6), S(6));
+            btnBack.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
+            btnBack.Click += delegate { ShowUsDoctorListView(); };
+            pnlBackBar.Controls.Add(btnBack);
+
+            _lblUsDocDetailHeader = new Label();
+            _lblUsDocDetailHeader.Text = "Chi tiết siêu âm bác sĩ";
+            _lblUsDocDetailHeader.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+            _lblUsDocDetailHeader.ForeColor = Color.FromArgb(15, 23, 42);
+            _lblUsDocDetailHeader.AutoSize = false;
+            _lblUsDocDetailHeader.AutoEllipsis = true;
+            _lblUsDocDetailHeader.Location = new Point(S(230), S(11));
+            _lblUsDocDetailHeader.Size = new Size(Math.Max(S(180), pnlBackBar.Width - S(364)), S(22));
+            _lblUsDocDetailHeader.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            pnlBackBar.Controls.Add(_lblUsDocDetailHeader);
+
+            Button btnCopyDoc = CreateFlatChip("Copy chi tiết SA", S(118));
+            btnCopyDoc.Height = S(28);
+            btnCopyDoc.Location = new Point(pnlBackBar.Width - S(126), S(6));
+            btnCopyDoc.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnCopyDoc.Click += delegate { CopyUsDoctorDetailToClipboard(); };
+            pnlBackBar.Controls.Add(btnCopyDoc);
+
+            SplitContainer split = new SplitContainer();
+            split.Dock = DockStyle.Fill;
+            split.Orientation = Orientation.Horizontal;
+            split.SplitterDistance = S(205);
+            split.SplitterWidth = 6;
+            _pnlUsDocDetailView.Controls.Add(split);
+            split.BringToFront();
+
+            _gridUsDocCategorySummary = new BufferedDataGridView(_dpiScale);
+            _gridUsDocCategorySummary.Dock = DockStyle.Fill;
+            _gridUsDocCategorySummary.Cursor = Cursors.Hand;
+            _gridUsDocCategorySummary.CellClick += OnUsDocCategoryGridClick;
+            split.Panel1.Controls.Add(_gridUsDocCategorySummary);
+
+            Panel pnlSvcBar = new Panel();
+            pnlSvcBar.Dock = DockStyle.Top;
+            pnlSvcBar.Height = S(30);
+            pnlSvcBar.Width = ClientSize.Width - 50;
+            pnlSvcBar.BackColor = Color.FromArgb(248, 250, 252);
+            split.Panel2.Controls.Add(pnlSvcBar);
+
+            _lblUsDocSvcHeader = new Label();
+            _lblUsDocSvcHeader.Text = "Chi tiết tên dịch vụ Siêu âm HIS của bác sĩ";
+            _lblUsDocSvcHeader.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
+            _lblUsDocSvcHeader.ForeColor = Color.FromArgb(51, 65, 85);
+            _lblUsDocSvcHeader.AutoSize = true;
+            _lblUsDocSvcHeader.Location = new Point(6, 7);
+            pnlSvcBar.Controls.Add(_lblUsDocSvcHeader);
+
+            _btnResetUsDocCatFilter = CreateFlatChip("Hiện tất cả", S(84));
+            _btnResetUsDocCatFilter.Location = new Point(pnlSvcBar.Width - S(92), S(3));
+            _btnResetUsDocCatFilter.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnResetUsDocCatFilter.Visible = false;
+            _btnResetUsDocCatFilter.Click += delegate
+            {
+                _selectedUsDocCatFilter = "";
+                _btnResetUsDocCatFilter.Visible = false;
+                string ptFilter = _cboPatientType.SelectedItem != null ? _cboPatientType.SelectedItem.ToString() : "Tất cả";
+                RenderUsDoctorDetailGrids(ptFilter);
+            };
+            pnlSvcBar.Controls.Add(_btnResetUsDocCatFilter);
+
+            _gridUsDocDetail = new BufferedDataGridView(_dpiScale);
+            _gridUsDocDetail.Dock = DockStyle.Fill;
+            split.Panel2.Controls.Add(_gridUsDocDetail);
+            _gridUsDocDetail.BringToFront();
 
             _tabs.TabPages.Add(tab);
         }
@@ -1372,10 +1769,14 @@ namespace HisStats
                     string modeLine = (_currentReport != null && _currentReport.UsedHiddenFastExport)
                         ? "\nChế độ: Xuất nhanh trên tab ẩn (không chuyển màn hình)"
                         : "";
+                    string filterLine = (_currentReport != null && _currentReport.UsedFilteredCdhaExport)
+                        ? ("\nLọc HIS: Chỉ xuất " + _currentReport.FilteredGroupCount + " nhóm CĐHA")
+                        : "";
                     string tip = "Thời gian xuất file: " + exportedAt.Value.ToString("HH:mm:ss dd/MM/yyyy") +
                                  (string.IsNullOrEmpty(fileName) ? "" : ("\nTệp: " + fileName)) +
                                  range +
-                                 modeLine;
+                                 modeLine +
+                                 filterLine;
                     _exportTimeToolTip.SetToolTip(_pnlExportTime, tip);
                     _exportTimeToolTip.SetToolTip(_lblExportTime, tip);
                 }
@@ -1424,6 +1825,19 @@ namespace HisStats
                 }
             }
 
+            PositionCdhaGroupPicker();
+            Control[] row15 = new Control[] { _chkFilterCdhaOnHis, _btnPickCdhaGroups, _pnlExportTime };
+            for (int i = 0; i < row15.Length; i++)
+            {
+                if (row15[i] == null) continue;
+                if (row15[i].Right > maxRight) return false;
+                for (int j = i + 1; j < row15.Length; j++)
+                {
+                    if (row15[j] != null && row15[i].Bounds.IntersectsWith(row15[j].Bounds))
+                        return false;
+                }
+            }
+
             Control[] row2 = new Control[] { _cboDoctor, _btnOnlyMe, _cboGroup, _cboUsType, _cboPatientType };
             for (int i = 0; i < row2.Length; i++)
             {
@@ -1448,6 +1862,106 @@ namespace HisStats
                 }
             }
             return true;
+        }
+
+        private string FormatCdhaGroupButtonText()
+        {
+            int count = (_config.SelectedHisImagingGroups != null) ? _config.SelectedHisImagingGroups.Count : 0;
+            return string.Format("{0}/6 nhóm ▾", count);
+        }
+
+        private void PositionCdhaGroupPicker()
+        {
+            if (_chkFilterCdhaOnHis == null || _btnPickCdhaGroups == null)
+                return;
+            int minX = _chkFilterCdhaOnHis.Left + _chkFilterCdhaOnHis.PreferredSize.Width;
+            int rightEdge = Math.Max(_chkFilterCdhaOnHis.Right, minX);
+            _btnPickCdhaGroups.Location = new Point(rightEdge + S(6), S(39));
+        }
+
+        private void ShowCdhaGroupPickerDropdown()
+        {
+            if (_btnPickCdhaGroups == null || _btnPickCdhaGroups.IsDisposed)
+                return;
+
+            HisReportRunner.ImagingGroupOption[] options = HisReportRunner.GetImagingGroupOptions();
+            Panel hostPanel = new Panel();
+            hostPanel.BackColor = Color.White;
+            hostPanel.Padding = new Padding(S(8));
+            hostPanel.Size = new Size(S(244), S(16) + options.Length * S(26) + S(36));
+
+            List<CheckBox> boxes = new List<CheckBox>();
+            int y = S(8);
+            bool internalUpdate = false;
+
+            for (int i = 0; i < options.Length; i++)
+            {
+                HisReportRunner.ImagingGroupOption opt = options[i];
+                CheckBox cb = new CheckBox();
+                cb.Text = opt.DisplayName;
+                cb.Tag = opt.Key;
+                cb.AutoSize = true;
+                cb.Location = new Point(S(10), y);
+                cb.Font = _panelFont;
+                cb.ForeColor = Color.FromArgb(30, 41, 59);
+                cb.Checked = _config.SelectedHisImagingGroups.Contains(opt.Key);
+                cb.CheckedChanged += delegate
+                {
+                    if (internalUpdate) return;
+                    List<string> picked = new List<string>();
+                    for (int bi = 0; bi < boxes.Count; bi++)
+                    {
+                        if (boxes[bi].Checked)
+                            picked.Add((string)boxes[bi].Tag);
+                    }
+                    if (picked.Count == 0)
+                    {
+                        internalUpdate = true;
+                        cb.Checked = true;
+                        internalUpdate = false;
+                        return;
+                    }
+                    _config.SelectedHisImagingGroups = picked;
+                    _config.ClampValues();
+                    _config.Save();
+                    _btnPickCdhaGroups.Text = FormatCdhaGroupButtonText();
+                };
+                hostPanel.Controls.Add(cb);
+                boxes.Add(cb);
+                y += S(26);
+            }
+
+            Button btnAll = CreateFlatChip("Chọn tất cả (6)", S(124));
+            btnAll.Height = S(26);
+            btnAll.Location = new Point(S(10), y + S(4));
+            btnAll.Click += delegate
+            {
+                internalUpdate = true;
+                for (int bi = 0; bi < boxes.Count; bi++)
+                    boxes[bi].Checked = true;
+                internalUpdate = false;
+                _config.SelectedHisImagingGroups = new List<string>(StatsConfig.DefaultHisImagingGroupKeys);
+                _config.Save();
+                _btnPickCdhaGroups.Text = FormatCdhaGroupButtonText();
+            };
+            hostPanel.Controls.Add(btnAll);
+
+            ToolStripControlHost controlHost = new ToolStripControlHost(hostPanel);
+            controlHost.Margin = Padding.Empty;
+            controlHost.Padding = Padding.Empty;
+            controlHost.AutoSize = false;
+            controlHost.Size = hostPanel.Size;
+
+            ToolStripDropDown drop = new ToolStripDropDown();
+            drop.Margin = Padding.Empty;
+            drop.Padding = Padding.Empty;
+            drop.Items.Add(controlHost);
+            drop.Closed += delegate
+            {
+                try { drop.BeginInvoke(new Action(delegate { try { drop.Dispose(); } catch { } })); }
+                catch { }
+            };
+            drop.Show(_btnPickCdhaGroups, new Point(0, _btnPickCdhaGroups.Height));
         }
 
         private void TryDetectLoggedInDoctorAndAutoLoad()
@@ -1538,11 +2052,14 @@ namespace HisStats
 
                 _selectedDoctorBreakdown = "";
                 _selectedDoctorCategoryFilter = "";
+                _selectedUsDocBreakdown = "";
+                _selectedUsDocCatFilter = "";
                 _selectedUsTypeDrilldown = "";
                 _selectedXqTypeDrilldown = "";
                 _selectedDailyDateKey = "";
                 if (_btnResetDailyFilter != null) _btnResetDailyFilter.Visible = false;
                 ShowDoctorListView();
+                ShowUsDoctorListView();
                 PopulateFilterCombosFromReport();
                 ApplyFiltersAndRender();
                 UpdateExportTimeBadge();
@@ -1572,6 +2089,8 @@ namespace HisStats
             _isFetching = true;
             _btnFetchHis.Enabled = false;
             _btnOpenExcel.Enabled = false;
+            if (_chkFilterCdhaOnHis != null) _chkFilterCdhaOnHis.Enabled = false;
+            if (_btnPickCdhaGroups != null) _btnPickCdhaGroups.Enabled = false;
             _btnCancelFetch.Visible = true;
             _lblStatus.Text = "Đang chuẩn bị lấy dữ liệu từ eHospital...";
             UpdateExportTimeBadge();
@@ -1582,6 +2101,8 @@ namespace HisStats
             bool includeUnapproved = _config.IncludeUnapproved;
             bool autoReturn = _config.AutoReturnToPreviousTab;
             bool enableHiddenFast = _config.EnableHiddenFastExport;
+            bool filterCdhaOnHis = _config.FilterImagingGroupsOnHis;
+            List<string> selectedCdhaGroups = new List<string>(_config.SelectedHisImagingGroups);
             Func<int, bool> busyCheck = _isHotkeyBusyForPid;
             string exportFolder = _config.GetEffectiveExportFolder();
 
@@ -1600,9 +2121,16 @@ namespace HisStats
                         enableHiddenFast,
                         busyCheck,
                         exportFolder,
+                        filterCdhaOnHis,
+                        selectedCdhaGroups,
                         delegate(string msg)
                         {
-                            SafeInvoke(delegate { _lblStatus.Text = msg; });
+                            SafeInvoke(delegate
+                            {
+                                _lblStatus.Text = msg;
+                                if (_isFetching && _lblExportTime != null && !_lblExportTime.IsDisposed)
+                                    _lblExportTime.Text = "● " + msg;
+                            });
                         },
                         ct);
                 }
@@ -1621,6 +2149,8 @@ namespace HisStats
                     _isFetching = false;
                     _btnFetchHis.Enabled = true;
                     _btnOpenExcel.Enabled = true;
+                    if (_chkFilterCdhaOnHis != null) _chkFilterCdhaOnHis.Enabled = true;
+                    if (_btnPickCdhaGroups != null) _btnPickCdhaGroups.Enabled = _config.FilterImagingGroupsOnHis;
                     _btnCancelFetch.Visible = false;
 
                     if (error != null)
@@ -1644,11 +2174,14 @@ namespace HisStats
                         _config.Save();
                         _selectedDoctorBreakdown = "";
                         _selectedDoctorCategoryFilter = "";
+                        _selectedUsDocBreakdown = "";
+                        _selectedUsDocCatFilter = "";
                         _selectedUsTypeDrilldown = "";
                         _selectedXqTypeDrilldown = "";
                         _selectedDailyDateKey = "";
                         if (_btnResetDailyFilter != null) _btnResetDailyFilter.Visible = false;
                         ShowDoctorListView();
+                        ShowUsDoctorListView();
                         PopulateFilterCombosFromReport();
                         ApplyFiltersAndRender();
                     }
@@ -1737,6 +2270,7 @@ namespace HisStats
             _cboUsType.Items.Add(AllUsTypesToken);
             string[] canonicalUsOrder = new string[] {
                 "Siêu âm thường",
+                "Siêu âm đầu dò",
                 "Siêu âm Mạch máu",
                 "Siêu âm Doppler thai",
                 "Siêu âm Xơ gan",
@@ -1849,6 +2383,9 @@ namespace HisStats
                 _kpiUsVal.Text = "0";
                 _kpiUsSub.Text = "0% tổng số ca";
                 if (_lblMatrixTotalBar != null) _lblMatrixTotalBar.Text = "TỔNG CỘNG: 0 ca";
+                if (_lblUsDocTotalBar != null) _lblUsDocTotalBar.Text = "TỔNG SIÊU ÂM: 0 ca";
+                if (_gridUsDoctors != null) _gridUsDoctors.DataSource = null;
+                ShowUsDoctorListView();
                 if (_chartsPanel != null) _chartsPanel.UpdateData(_filteredRecords, "Tất cả", _loggedInDoctor);
                 UpdateFloatingButtonBadge();
                 return;
@@ -1912,6 +2449,8 @@ namespace HisStats
 
             RenderDoctorGrid(ptFilter);
             RenderDoctorDetailGrids(ptFilter);
+            RenderUsDoctorGrid(ptFilter);
+            RenderUsDoctorDetailGrids(ptFilter);
             RenderMatrixGrid(ptFilter);
             RenderUltrasoundTypesGrid(ptFilter);
             RenderUltrasoundDetailGrid();
@@ -1998,6 +2537,19 @@ namespace HisStats
                     {
                         _gridDoctors.Rows[r].DefaultCellStyle.BackColor = Color.FromArgb(224, 242, 254);
                         _gridDoctors.Rows[r].DefaultCellStyle.Font = _gridBoldFont;
+                    }
+                }
+            }
+
+            if (_gridUsDoctors != null && _gridUsDoctors.Columns.Contains("Bác sĩ duyệt"))
+            {
+                for (int r = 0; r < _gridUsDoctors.Rows.Count; r++)
+                {
+                    string doc = Convert.ToString(_gridUsDoctors.Rows[r].Cells["Bác sĩ duyệt"].Value);
+                    if (UltrasoundClassifier.NormalizeText(doc) == meNorm)
+                    {
+                        _gridUsDoctors.Rows[r].DefaultCellStyle.BackColor = Color.FromArgb(224, 242, 254);
+                        _gridUsDoctors.Rows[r].DefaultCellStyle.Font = _gridBoldFont;
                     }
                 }
             }
@@ -2090,6 +2642,441 @@ namespace HisStats
             }
         }
 
+        private void ShowUsDoctorListView()
+        {
+            _selectedUsDocBreakdown = "";
+            _selectedUsDocCatFilter = "";
+            if (_btnResetUsDocCatFilter != null) _btnResetUsDocCatFilter.Visible = false;
+            if (_pnlUsDocDetailView != null) _pnlUsDocDetailView.Visible = false;
+            if (_pnlUsDocListView != null) _pnlUsDocListView.Visible = true;
+        }
+
+        private void ShowUsDoctorDetailView(string doctorName)
+        {
+            _selectedUsDocBreakdown = doctorName ?? "";
+            _selectedUsDocCatFilter = "";
+            if (_btnResetUsDocCatFilter != null) _btnResetUsDocCatFilter.Visible = false;
+            string ptFilter = _cboPatientType.SelectedItem != null ? _cboPatientType.SelectedItem.ToString() : "Tất cả";
+            RenderUsDoctorDetailGrids(ptFilter);
+            if (_pnlUsDocListView != null) _pnlUsDocListView.Visible = false;
+            if (_pnlUsDocDetailView != null) _pnlUsDocDetailView.Visible = true;
+        }
+
+        private void RenderUsDoctorGrid(string ptFilter)
+        {
+            if (_gridUsDoctors == null) return;
+
+            DataTable dt = new DataTable();
+            dt.Columns.Add("STT", typeof(int));
+            dt.Columns.Add("Bác sĩ duyệt", typeof(string));
+            dt.Columns.Add("Tổng SA", typeof(int));
+            dt.Columns.Add("Số BN", typeof(int));
+            dt.Columns.Add("SA thường", typeof(int));
+            dt.Columns.Add("SA đầu dò", typeof(int));
+            dt.Columns.Add("SA Mạch máu", typeof(int));
+            dt.Columns.Add("SA Doppler thai", typeof(int));
+            dt.Columns.Add("SA Xơ gan", typeof(int));
+            dt.Columns.Add("SA 3D/4D", typeof(int));
+            dt.Columns.Add("SA Tim", typeof(int));
+            dt.Columns.Add("Ngoại trú", typeof(int));
+            dt.Columns.Add("Nội trú", typeof(int));
+
+            List<CaseRecord> usRecs = _filteredRecords.Where(r => r.IsUltrasound).ToList();
+            var rows = usRecs
+                .GroupBy(r => r.NguoiDuyet, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new
+                {
+                    Doctor = g.Key,
+                    Total = g.Sum(x => GetEffectiveCount(x, ptFilter)),
+                    Patients = ShiftFilter.CountUniquePatients(g),
+                    SaThuong = g.Where(x => string.IsNullOrEmpty(x.LoaiSieuAm) || x.LoaiSieuAm == "Siêu âm thường").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaDauDo = g.Where(x => x.LoaiSieuAm == "Siêu âm đầu dò").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaMm = g.Where(x => x.LoaiSieuAm == "Siêu âm Mạch máu").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaThai = g.Where(x => x.LoaiSieuAm == "Siêu âm Doppler thai").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaXg = g.Where(x => x.LoaiSieuAm == "Siêu âm Xơ gan").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    Sa3d4d = g.Where(x => x.LoaiSieuAm == "Siêu âm 3D/4D").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaTim = g.Where(x => x.LoaiSieuAm == "Siêu âm Tim").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    Out = g.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru),
+                    In = g.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru)
+                })
+                .OrderByDescending(x => x.Total)
+                .ThenBy(x => x.Doctor)
+                .ToList();
+
+            int tTotal = 0, tThuong = 0, tDauDo = 0, tMm = 0, tThai = 0, tXg = 0, t3d4d = 0, tTim = 0, tOut = 0, tIn = 0;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                tTotal += rows[i].Total;
+                tThuong += rows[i].SaThuong;
+                tDauDo += rows[i].SaDauDo;
+                tMm += rows[i].SaMm;
+                tThai += rows[i].SaThai;
+                tXg += rows[i].SaXg;
+                t3d4d += rows[i].Sa3d4d;
+                tTim += rows[i].SaTim;
+                tOut += rows[i].Out;
+                tIn += rows[i].In;
+
+                dt.Rows.Add(
+                    i + 1, rows[i].Doctor, rows[i].Total, rows[i].Patients,
+                    rows[i].SaThuong, rows[i].SaDauDo, rows[i].SaMm, rows[i].SaThai, rows[i].SaXg, rows[i].Sa3d4d, rows[i].SaTim,
+                    rows[i].Out, rows[i].In);
+            }
+
+            _gridUsDoctors.DataSource = dt;
+            if (_gridUsDoctors.Columns.Count > 0)
+            {
+                _gridUsDoctors.Columns["STT"].Width = 42;
+                _gridUsDoctors.Columns["Bác sĩ duyệt"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+                _gridUsDoctors.Columns["Bác sĩ duyệt"].MinimumWidth = 155;
+                _gridUsDoctors.Columns["Tổng SA"].Width = 68;
+                _gridUsDoctors.Columns["Số BN"].Width = 58;
+                _gridUsDoctors.Columns["SA thường"].Width = 68;
+                _gridUsDoctors.Columns["SA đầu dò"].Width = 68;
+                _gridUsDoctors.Columns["SA Mạch máu"].Width = 74;
+                _gridUsDoctors.Columns["SA Doppler thai"].Width = 78;
+                _gridUsDoctors.Columns["SA Xơ gan"].Width = 66;
+                _gridUsDoctors.Columns["SA 3D/4D"].Width = 64;
+                _gridUsDoctors.Columns["SA Tim"].Width = 58;
+                _gridUsDoctors.Columns["Ngoại trú"].Width = 72;
+                _gridUsDoctors.Columns["Nội trú"].Width = 66;
+
+                for (int c = 2; c < _gridUsDoctors.Columns.Count; c++)
+                {
+                    _gridUsDoctors.Columns[c].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+                }
+            }
+
+            HighlightLoggedInDoctorRows();
+
+            if (_lblUsDocTotalBar != null)
+            {
+                int uniqPt = ShiftFilter.CountUniquePatients(usRecs);
+                _lblUsDocTotalBar.Text = string.Format(
+                    "TỔNG SIÊU ÂM: {0:N0} ca / {1:N0} BN ({2} BS)  |  Thường: {3:N0} • Đầu dò: {4:N0} • Mạch máu: {5:N0} • Doppler thai: {6:N0} • Xơ gan: {7:N0} • 3D/4D: {8:N0} • Tim: {9:N0}  |  Ngoại: {10:N0} • Nội: {11:N0}",
+                    tTotal, uniqPt, rows.Count, tThuong, tDauDo, tMm, tThai, tXg, t3d4d, tTim, tOut, tIn);
+            }
+
+            if (rows.Count == 0)
+            {
+                ShowUsDoctorListView();
+            }
+            else if (_pnlUsDocDetailView != null && _pnlUsDocDetailView.Visible &&
+                     !rows.Any(x => string.Equals(x.Doctor, _selectedUsDocBreakdown, StringComparison.OrdinalIgnoreCase)))
+            {
+                ShowUsDoctorListView();
+            }
+        }
+
+        private void OnUsDoctorGridCellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 2 || _gridUsDoctors == null) return;
+            string colName = _gridUsDoctors.Columns[e.ColumnIndex].Name;
+            if (colName == "Tổng SA")
+            {
+                e.CellStyle.Font = _gridBoldFont;
+                e.CellStyle.ForeColor = Color.FromArgb(15, 23, 42);
+            }
+            else if (e.Value != null)
+            {
+                int v;
+                if (int.TryParse(Convert.ToString(e.Value), out v) && v == 0)
+                {
+                    e.CellStyle.ForeColor = Color.FromArgb(180, 190, 204);
+                }
+            }
+        }
+
+        private void OnUsDoctorGridCellClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= _gridUsDoctors.Rows.Count) return;
+            string docName = Convert.ToString(_gridUsDoctors.Rows[e.RowIndex].Cells["Bác sĩ duyệt"].Value);
+            if (!string.IsNullOrEmpty(docName))
+                ShowUsDoctorDetailView(docName);
+        }
+
+        private void OnUsDocCategoryGridClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= _gridUsDocCategorySummary.Rows.Count) return;
+            _selectedUsDocCatFilter = Convert.ToString(_gridUsDocCategorySummary.Rows[e.RowIndex].Cells["Loại Siêu âm"].Value);
+            string ptFilter = _cboPatientType.SelectedItem != null ? _cboPatientType.SelectedItem.ToString() : "Tất cả";
+            RenderUsDoctorDetailGrids(ptFilter);
+        }
+
+        private void RenderUsDoctorDetailGrids(string ptFilter)
+        {
+            if (_gridUsDocCategorySummary == null || _gridUsDocDetail == null) return;
+
+            DataTable dtCat = new DataTable();
+            dtCat.Columns.Add("STT", typeof(int));
+            dtCat.Columns.Add("Loại Siêu âm", typeof(string));
+            dtCat.Columns.Add("Tổng ca", typeof(int));
+            dtCat.Columns.Add("Số BN", typeof(int));
+            dtCat.Columns.Add("Tỷ lệ (%)", typeof(string));
+            dtCat.Columns.Add("Ngoại trú", typeof(int));
+            dtCat.Columns.Add("Nội trú", typeof(int));
+
+            DataTable dtSvc = new DataTable();
+            dtSvc.Columns.Add("STT", typeof(int));
+            dtSvc.Columns.Add("Loại Siêu âm", typeof(string));
+            dtSvc.Columns.Add("Tên dịch vụ (HIS)", typeof(string));
+            dtSvc.Columns.Add("Tổng ca", typeof(int));
+            dtSvc.Columns.Add("Ngoại trú", typeof(int));
+            dtSvc.Columns.Add("Nội trú", typeof(int));
+
+            if (string.IsNullOrEmpty(_selectedUsDocBreakdown))
+            {
+                if (_lblUsDocDetailHeader != null) _lblUsDocDetailHeader.Text = "Chi tiết siêu âm bác sĩ";
+                _gridUsDocCategorySummary.DataSource = dtCat;
+                _gridUsDocDetail.DataSource = dtSvc;
+                return;
+            }
+
+            List<CaseRecord> docUsRecs = _filteredRecords
+                .Where(r => r.IsUltrasound && string.Equals(r.NguoiDuyet, _selectedUsDocBreakdown, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            int docTotal = docUsRecs.Sum(x => GetEffectiveCount(x, ptFilter));
+            int docPatients = ShiftFilter.CountUniquePatients(docUsRecs);
+            int docOut = docUsRecs.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru);
+            int docIn = docUsRecs.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru);
+
+            if (_lblUsDocDetailHeader != null)
+            {
+                _lblUsDocDetailHeader.Text = string.Format(
+                    "BS: {0} — Tổng Siêu âm: {1:N0} ca / {2:N0} BN (Ngoại trú: {3:N0}, Nội trú: {4:N0})",
+                    _selectedUsDocBreakdown, docTotal, docPatients, docOut, docIn);
+            }
+
+            string[] canonicalUsOrder = new string[] {
+                "Siêu âm thường",
+                "Siêu âm đầu dò",
+                "Siêu âm Mạch máu",
+                "Siêu âm Doppler thai",
+                "Siêu âm Xơ gan",
+                "Siêu âm 3D/4D",
+                "Siêu âm Tim"
+            };
+
+            var catRows = docUsRecs
+                .GroupBy(r => string.IsNullOrEmpty(r.LoaiSieuAm) ? "Siêu âm thường" : r.LoaiSieuAm, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new
+                {
+                    Loai = g.Key,
+                    Order = Array.IndexOf(canonicalUsOrder, g.Key),
+                    Total = g.Sum(x => GetEffectiveCount(x, ptFilter)),
+                    Patients = ShiftFilter.CountUniquePatients(g),
+                    Out = g.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru),
+                    In = g.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru)
+                })
+                .OrderByDescending(x => x.Total)
+                .ThenBy(x => x.Order >= 0 ? x.Order : 99)
+                .ThenBy(x => x.Loai)
+                .ToList();
+
+            for (int i = 0; i < catRows.Count; i++)
+            {
+                double pct = docTotal > 0 ? (catRows[i].Total * 100.0 / docTotal) : 0.0;
+                dtCat.Rows.Add(i + 1, catRows[i].Loai, catRows[i].Total, catRows[i].Patients,
+                    pct.ToString("0.0", CultureInfo.InvariantCulture) + "%",
+                    catRows[i].Out, catRows[i].In);
+            }
+
+            _gridUsDocCategorySummary.DataSource = dtCat;
+            if (_gridUsDocCategorySummary.Columns.Count > 0)
+            {
+                _gridUsDocCategorySummary.Columns["STT"].Width = 48;
+                _gridUsDocCategorySummary.Columns["Loại Siêu âm"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+                _gridUsDocCategorySummary.Columns["Tổng ca"].Width = 82;
+                _gridUsDocCategorySummary.Columns["Số BN"].Width = 76;
+                _gridUsDocCategorySummary.Columns["Tỷ lệ (%)"].Width = 82;
+                _gridUsDocCategorySummary.Columns["Ngoại trú"].Width = 82;
+                _gridUsDocCategorySummary.Columns["Nội trú"].Width = 76;
+            }
+
+            IEnumerable<CaseRecord> svcQuery = docUsRecs;
+            if (!string.IsNullOrEmpty(_selectedUsDocCatFilter))
+            {
+                svcQuery = svcQuery.Where(r => string.Equals(
+                    string.IsNullOrEmpty(r.LoaiSieuAm) ? "Siêu âm thường" : r.LoaiSieuAm,
+                    _selectedUsDocCatFilter,
+                    StringComparison.OrdinalIgnoreCase));
+                _lblUsDocSvcHeader.Text = "Chi tiết dịch vụ Siêu âm HIS — Phân loại: " + _selectedUsDocCatFilter;
+                _btnResetUsDocCatFilter.Visible = true;
+            }
+            else
+            {
+                _lblUsDocSvcHeader.Text = "Chi tiết tên dịch vụ Siêu âm HIS của bác sĩ (bấm 1 dòng loại siêu âm phía trên để lọc)";
+                _btnResetUsDocCatFilter.Visible = false;
+            }
+
+            var svcRows = svcQuery
+                .GroupBy(r => new
+                {
+                    Loai = string.IsNullOrEmpty(r.LoaiSieuAm) ? "Siêu âm thường" : r.LoaiSieuAm,
+                    Dv = r.TenDichVu
+                })
+                .Select(g => new
+                {
+                    g.Key.Loai,
+                    g.Key.Dv,
+                    Total = g.Sum(x => GetEffectiveCount(x, ptFilter)),
+                    Out = g.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru),
+                    In = g.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru)
+                })
+                .OrderByDescending(x => x.Total)
+                .ThenBy(x => x.Loai)
+                .ThenBy(x => x.Dv)
+                .ToList();
+
+            for (int i = 0; i < svcRows.Count; i++)
+            {
+                dtSvc.Rows.Add(i + 1, svcRows[i].Loai, svcRows[i].Dv, svcRows[i].Total, svcRows[i].Out, svcRows[i].In);
+            }
+
+            _gridUsDocDetail.DataSource = dtSvc;
+            if (_gridUsDocDetail.Columns.Count > 0)
+            {
+                _gridUsDocDetail.Columns["STT"].Width = 48;
+                _gridUsDocDetail.Columns["Loại Siêu âm"].Width = 175;
+                _gridUsDocDetail.Columns["Tên dịch vụ (HIS)"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+                _gridUsDocDetail.Columns["Tổng ca"].Width = 80;
+                _gridUsDocDetail.Columns["Ngoại trú"].Width = 80;
+                _gridUsDocDetail.Columns["Nội trú"].Width = 76;
+            }
+        }
+
+        private void CopyUsDoctorDetailToClipboard()
+        {
+            if (string.IsNullOrEmpty(_selectedUsDocBreakdown)) return;
+            string ptFilter = _cboPatientType.SelectedItem != null ? _cboPatientType.SelectedItem.ToString() : "Tất cả";
+            List<CaseRecord> docUsRecs = _filteredRecords
+                .Where(r => r.IsUltrasound && string.Equals(r.NguoiDuyet, _selectedUsDocBreakdown, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (docUsRecs.Count == 0) return;
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("CHI TIẾT SIÊU ÂM — BS: " + _selectedUsDocBreakdown);
+            if (_currentReport != null && !string.IsNullOrEmpty(_currentReport.DateRangeSubtitle))
+                sb.AppendLine(_currentReport.DateRangeSubtitle);
+            sb.AppendLine(string.Format("Tổng Siêu âm: {0} ca / {1} BN (Ngoại trú: {2}, Nội trú: {3})",
+                docUsRecs.Sum(x => GetEffectiveCount(x, ptFilter)),
+                ShiftFilter.CountUniquePatients(docUsRecs),
+                docUsRecs.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru),
+                docUsRecs.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru)));
+            sb.AppendLine();
+
+            var cats = docUsRecs
+                .GroupBy(r => string.IsNullOrEmpty(r.LoaiSieuAm) ? "Siêu âm thường" : r.LoaiSieuAm)
+                .Select(g => new
+                {
+                    Loai = g.Key,
+                    Total = g.Sum(x => GetEffectiveCount(x, ptFilter)),
+                    Out = g.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru),
+                    In = g.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru)
+                })
+                .OrderByDescending(x => x.Total)
+                .ToList();
+
+            for (int i = 0; i < cats.Count; i++)
+            {
+                sb.AppendLine(string.Format("- {0}: {1} ca (Ngoại: {2}, Nội: {3})",
+                    cats[i].Loai, cats[i].Total, cats[i].Out, cats[i].In));
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("CHI TIẾT DỊCH VỤ:");
+            var svcs = docUsRecs
+                .GroupBy(r => new { Loai = string.IsNullOrEmpty(r.LoaiSieuAm) ? "Siêu âm thường" : r.LoaiSieuAm, Dv = r.TenDichVu })
+                .Select(g => new { g.Key.Loai, g.Key.Dv, Total = g.Sum(x => GetEffectiveCount(x, ptFilter)) })
+                .OrderByDescending(x => x.Total)
+                .ThenBy(x => x.Dv)
+                .ToList();
+            for (int i = 0; i < svcs.Count; i++)
+            {
+                sb.AppendLine(string.Format("  • [{0}] {1}: {2} ca", svcs[i].Loai, svcs[i].Dv, svcs[i].Total));
+            }
+
+            try
+            {
+                Clipboard.SetText(sb.ToString());
+                _lblStatus.Text = "Đã copy chi tiết Siêu âm BS " + _selectedUsDocBreakdown + " vào Clipboard!";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(GetDialogOwner(), "Không copy được Clipboard: " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        internal bool VerifyUsByDoctorTabForTest(ParsedReportResult syntheticReport)
+        {
+            if (_tabs == null || _tabs.TabPages.Count < 3) return false;
+            if (_tabs.TabPages[0].Text != "Theo Bác sĩ" ||
+                _tabs.TabPages[1].Text != "Siêu âm theo Bác sĩ" ||
+                _tabs.TabPages[2].Text != "Ma trận toàn khoa")
+                return false;
+
+            _currentReport = syntheticReport;
+            _selectedDoctorBreakdown = "";
+            _selectedDoctorCategoryFilter = "";
+            _selectedUsDocBreakdown = "";
+            _selectedUsDocCatFilter = "";
+            _tabs.SelectedIndex = 1;
+            Application.DoEvents();
+            ShowUsDoctorListView();
+            PopulateFilterCombosFromReport();
+            ApplyFiltersAndRender();
+
+            if (_gridUsDoctors == null || _gridUsDoctors.Rows.Count != 2)
+                return false;
+
+            string firstDoc = Convert.ToString(_gridUsDoctors.Rows[0].Cells["Bác sĩ duyệt"].Value);
+            int dauDoVal = Convert.ToInt32(_gridUsDoctors.Rows[0].Cells["SA đầu dò"].Value);
+            int mmVal = Convert.ToInt32(_gridUsDoctors.Rows[0].Cells["SA Mạch máu"].Value);
+            if (firstDoc != "BS SA 1" || dauDoVal != 2 || mmVal != 2)
+                return false;
+
+            // Drill into doctor detail
+            ShowUsDoctorDetailView(firstDoc);
+            Application.DoEvents();
+            bool detailVisibleOk = _pnlUsDocDetailView.Visible && !_pnlUsDocListView.Visible &&
+                                   _gridUsDocCategorySummary.Rows.Count == 3 &&
+                                   _gridUsDocDetail.Rows.Count >= 4;
+
+            // Return to list
+            ShowUsDoctorListView();
+            Application.DoEvents();
+            bool backOk = !_pnlUsDocDetailView.Visible && _pnlUsDocListView.Visible;
+
+            // Verify ModernTabControl renders active blue tab pill cleanly
+            bool tabPaintOk = false;
+            try
+            {
+                using (Bitmap tabBmp = new Bitmap(Math.Max(100, _tabs.Width), Math.Max(48, Math.Min(64, _tabs.Height))))
+                {
+                    _tabs.DrawToBitmap(tabBmp, new Rectangle(0, 0, tabBmp.Width, tabBmp.Height));
+                    for (int py = 0; py < tabBmp.Height && !tabPaintOk; py++)
+                    {
+                        for (int px = 0; px < tabBmp.Width; px++)
+                        {
+                            Color c = tabBmp.GetPixel(px, py);
+                            if (c.R == 2 && c.G == 132 && c.B == 199)
+                            {
+                                tabPaintOk = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                tabPaintOk = false;
+            }
+
+            return detailVisibleOk && backOk && tabPaintOk;
+        }
+
         private void RenderMatrixGrid(string ptFilter)
         {
             if (_gridMatrix == null) return;
@@ -2099,6 +3086,7 @@ namespace HisStats
             dt.Columns.Add("Bác sĩ duyệt", typeof(string));
             dt.Columns.Add("Số BN", typeof(int));
             dt.Columns.Add("SA thường", typeof(int));
+            dt.Columns.Add("SA đầu dò", typeof(int));
             dt.Columns.Add("SA Mạch máu", typeof(int));
             dt.Columns.Add("SA Doppler thai", typeof(int));
             dt.Columns.Add("SA Xơ gan", typeof(int));
@@ -2117,6 +3105,7 @@ namespace HisStats
                     Doctor = g.Key,
                     Patients = ShiftFilter.CountUniquePatients(g),
                     SaThuong = g.Where(x => x.GroupBucket == "Siêu âm" && (string.IsNullOrEmpty(x.LoaiSieuAm) || x.LoaiSieuAm == "Siêu âm thường")).Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaDauDo = g.Where(x => x.GroupBucket == "Siêu âm" && x.LoaiSieuAm == "Siêu âm đầu dò").Sum(x => GetEffectiveCount(x, ptFilter)),
                     SaMm = g.Where(x => x.GroupBucket == "Siêu âm" && x.LoaiSieuAm == "Siêu âm Mạch máu").Sum(x => GetEffectiveCount(x, ptFilter)),
                     SaThai = g.Where(x => x.GroupBucket == "Siêu âm" && x.LoaiSieuAm == "Siêu âm Doppler thai").Sum(x => GetEffectiveCount(x, ptFilter)),
                     SaXg = g.Where(x => x.GroupBucket == "Siêu âm" && x.LoaiSieuAm == "Siêu âm Xơ gan").Sum(x => GetEffectiveCount(x, ptFilter)),
@@ -2132,11 +3121,12 @@ namespace HisStats
                 .ThenBy(x => x.Doctor)
                 .ToList();
 
-            int tSaThuong = 0, tSaMm = 0, tSaThai = 0, tSaXg = 0, tSa3d4d = 0, tSaTim = 0;
+            int tSaThuong = 0, tSaDauDo = 0, tSaMm = 0, tSaThai = 0, tSaXg = 0, tSa3d4d = 0, tSaTim = 0;
             int tXqKts = 0, tXqOther = 0, tCt = 0, tMri = 0, tTotal = 0;
             for (int i = 0; i < rows.Count; i++)
             {
                 tSaThuong += rows[i].SaThuong;
+                tSaDauDo += rows[i].SaDauDo;
                 tSaMm += rows[i].SaMm;
                 tSaThai += rows[i].SaThai;
                 tSaXg += rows[i].SaXg;
@@ -2150,7 +3140,7 @@ namespace HisStats
 
                 dt.Rows.Add(
                     i + 1, rows[i].Doctor, rows[i].Patients,
-                    rows[i].SaThuong, rows[i].SaMm, rows[i].SaThai, rows[i].SaXg, rows[i].Sa3d4d, rows[i].SaTim,
+                    rows[i].SaThuong, rows[i].SaDauDo, rows[i].SaMm, rows[i].SaThai, rows[i].SaXg, rows[i].Sa3d4d, rows[i].SaTim,
                     rows[i].XqKts, rows[i].XqOther, rows[i].Ct, rows[i].Mri, rows[i].Total);
             }
 
@@ -2162,6 +3152,7 @@ namespace HisStats
                 _gridMatrix.Columns["Bác sĩ duyệt"].MinimumWidth = 155;
                 _gridMatrix.Columns["Số BN"].Width = 58;
                 _gridMatrix.Columns["SA thường"].Width = 68;
+                _gridMatrix.Columns["SA đầu dò"].Width = 68;
                 _gridMatrix.Columns["SA Mạch máu"].Width = 74;
                 _gridMatrix.Columns["SA Doppler thai"].Width = 78;
                 _gridMatrix.Columns["SA Xơ gan"].Width = 66;
@@ -2185,8 +3176,8 @@ namespace HisStats
             {
                 int uniqPt = ShiftFilter.CountUniquePatients(_filteredRecords);
                 _lblMatrixTotalBar.Text = string.Format(
-                    "TỔNG CỘNG: {0:N0} ca / {1:N0} BN  |  SA thường: {2:N0} • Mạch máu: {3:N0} • Doppler thai: {4:N0} • Xơ gan: {5:N0} • 3D/4D: {6:N0} • Tim: {7:N0}  |  XQ (KTS): {8:N0} • XQ khác: {9:N0}  |  CT: {10:N0} • MRI: {11:N0}",
-                    tTotal, uniqPt, tSaThuong, tSaMm, tSaThai, tSaXg, tSa3d4d, tSaTim, tXqKts, tXqOther, tCt, tMri);
+                    "TỔNG CỘNG: {0:N0} ca / {1:N0} BN  |  SA thường: {2:N0} • Đầu dò: {3:N0} • Mạch máu: {4:N0} • Doppler thai: {5:N0} • Xơ gan: {6:N0} • 3D/4D: {7:N0} • Tim: {8:N0}  |  XQ (KTS): {9:N0} • XQ khác: {10:N0}  |  CT: {11:N0} • MRI: {12:N0}",
+                    tTotal, uniqPt, tSaThuong, tSaDauDo, tSaMm, tSaThai, tSaXg, tSa3d4d, tSaTim, tXqKts, tXqOther, tCt, tMri);
             }
         }
 
@@ -3393,14 +4384,20 @@ namespace HisStats
                         activeGrid = _gridDoctors;
                 }
                 else if (_tabs.SelectedIndex == 1)
-                    activeGrid = _gridMatrix;
+                {
+                    activeGrid = (_pnlUsDocDetailView != null && _pnlUsDocDetailView.Visible)
+                        ? (DataGridView)_gridUsDocCategorySummary
+                        : _gridUsDoctors;
+                }
                 else if (_tabs.SelectedIndex == 2)
-                    activeGrid = _gridUsTypes;
+                    activeGrid = _gridMatrix;
                 else if (_tabs.SelectedIndex == 3)
-                    activeGrid = _gridXqTypes;
+                    activeGrid = _gridUsTypes;
                 else if (_tabs.SelectedIndex == 4)
-                    activeGrid = _gridDaily;
+                    activeGrid = _gridXqTypes;
                 else if (_tabs.SelectedIndex == 5)
+                    activeGrid = _gridDaily;
+                else if (_tabs.SelectedIndex == 6)
                     activeGrid = _gridDoctors;
 
                 StringBuilder sb = new StringBuilder();

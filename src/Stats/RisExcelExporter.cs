@@ -70,6 +70,7 @@ namespace HisStats
 
             List<SheetDataModel> sheets = new List<SheetDataModel>();
             sheets.Add(BuildDoctorSummarySheet(safeRecords, ptFilter, subtitleLine));
+            sheets.Add(BuildUltrasoundByDoctorSheet(safeRecords, ptFilter, subtitleLine));
             sheets.Add(BuildMatrixSheet(safeRecords, ptFilter, subtitleLine));
             sheets.Add(BuildUltrasoundSheet(safeRecords, ptFilter, subtitleLine));
             sheets.Add(BuildXQuangSheet(safeRecords, ptFilter, subtitleLine));
@@ -168,6 +169,89 @@ namespace HisStats
             return s;
         }
 
+        private static SheetDataModel BuildUltrasoundByDoctorSheet(List<CaseRecord> records, string ptFilter, string subtitle)
+        {
+            SheetDataModel s = new SheetDataModel();
+            s.Name = "SieuAm_TheoBacSi";
+            s.Title = "THỐNG KÊ SIÊU ÂM THEO BÁC SĨ DUYỆT";
+            s.Subtitle = subtitle;
+            s.Headers = new string[] {
+                "STT", "Bác sĩ duyệt", "Tổng SA", "Số BN",
+                "SA thường", "SA đầu dò", "SA Mạch máu", "SA Doppler thai", "SA Xơ gan", "SA 3D/4D", "SA Tim",
+                "Ngoại trú", "Nội trú"
+            };
+
+            List<CaseRecord> usRecs = records.Where(r => r.IsUltrasound).ToList();
+            var rows = usRecs
+                .GroupBy(r => r.NguoiDuyet, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new
+                {
+                    Doctor = g.Key,
+                    Total = g.Sum(x => GetEffectiveCount(x, ptFilter)),
+                    Patients = ShiftFilter.CountUniquePatients(g),
+                    SaThuong = g.Where(x => string.IsNullOrEmpty(x.LoaiSieuAm) || x.LoaiSieuAm == "Siêu âm thường").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaDauDo = g.Where(x => x.LoaiSieuAm == "Siêu âm đầu dò").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaMm = g.Where(x => x.LoaiSieuAm == "Siêu âm Mạch máu").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaThai = g.Where(x => x.LoaiSieuAm == "Siêu âm Doppler thai").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaXg = g.Where(x => x.LoaiSieuAm == "Siêu âm Xơ gan").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    Sa3d4d = g.Where(x => x.LoaiSieuAm == "Siêu âm 3D/4D").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaTim = g.Where(x => x.LoaiSieuAm == "Siêu âm Tim").Sum(x => GetEffectiveCount(x, ptFilter)),
+                    Out = g.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru),
+                    In = g.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru)
+                })
+                .OrderByDescending(x => x.Total)
+                .ThenBy(x => x.Doctor)
+                .ToList();
+
+            int tTotal = 0, tThuong = 0, tDauDo = 0, tMm = 0, tThai = 0, tXg = 0, t3d4d = 0, tTim = 0, tOut = 0, tIn = 0;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                tTotal += rows[i].Total;
+                tThuong += rows[i].SaThuong;
+                tDauDo += rows[i].SaDauDo;
+                tMm += rows[i].SaMm;
+                tThai += rows[i].SaThai;
+                tXg += rows[i].SaXg;
+                t3d4d += rows[i].Sa3d4d;
+                tTim += rows[i].SaTim;
+                tOut += rows[i].Out;
+                tIn += rows[i].In;
+
+                s.Rows.Add(new ExportCell[] {
+                    NumCell(i + 1, 1),
+                    TextCell(rows[i].Doctor, 0),
+                    NumCell(rows[i].Total, 1),
+                    NumCell(rows[i].Patients, 1),
+                    NumCell(rows[i].SaThuong, 1),
+                    NumCell(rows[i].SaDauDo, 1),
+                    NumCell(rows[i].SaMm, 1),
+                    NumCell(rows[i].SaThai, 1),
+                    NumCell(rows[i].SaXg, 1),
+                    NumCell(rows[i].Sa3d4d, 1),
+                    NumCell(rows[i].SaTim, 1),
+                    NumCell(rows[i].Out, 1),
+                    NumCell(rows[i].In, 1)
+                });
+            }
+
+            s.TotalRow = new ExportCell[] {
+                TextCell("", 3),
+                TextCell("TỔNG CỘNG", 3),
+                NumCell(tTotal, 4),
+                NumCell(ShiftFilter.CountUniquePatients(usRecs), 4),
+                NumCell(tThuong, 4),
+                NumCell(tDauDo, 4),
+                NumCell(tMm, 4),
+                NumCell(tThai, 4),
+                NumCell(tXg, 4),
+                NumCell(t3d4d, 4),
+                NumCell(tTim, 4),
+                NumCell(tOut, 4),
+                NumCell(tIn, 4)
+            };
+            return s;
+        }
+
         private static SheetDataModel BuildMatrixSheet(List<CaseRecord> records, string ptFilter, string subtitle)
         {
             SheetDataModel s = new SheetDataModel();
@@ -176,7 +260,7 @@ namespace HisStats
             s.Subtitle = subtitle;
             s.Headers = new string[] {
                 "STT", "Bác sĩ duyệt", "Số BN",
-                "SA thường", "SA Mạch máu", "SA Doppler thai", "SA Xơ gan", "SA 3D/4D", "SA Tim",
+                "SA thường", "SA đầu dò", "SA Mạch máu", "SA Doppler thai", "SA Xơ gan", "SA 3D/4D", "SA Tim",
                 "XQ (KTS)", "XQ khác", "CT", "MRI", "Tổng ca"
             };
 
@@ -187,6 +271,7 @@ namespace HisStats
                     Doctor = g.Key,
                     Patients = ShiftFilter.CountUniquePatients(g),
                     SaThuong = g.Where(x => x.GroupBucket == "Siêu âm" && (string.IsNullOrEmpty(x.LoaiSieuAm) || x.LoaiSieuAm == "Siêu âm thường")).Sum(x => GetEffectiveCount(x, ptFilter)),
+                    SaDauDo = g.Where(x => x.GroupBucket == "Siêu âm" && x.LoaiSieuAm == "Siêu âm đầu dò").Sum(x => GetEffectiveCount(x, ptFilter)),
                     SaMm = g.Where(x => x.GroupBucket == "Siêu âm" && x.LoaiSieuAm == "Siêu âm Mạch máu").Sum(x => GetEffectiveCount(x, ptFilter)),
                     SaThai = g.Where(x => x.GroupBucket == "Siêu âm" && x.LoaiSieuAm == "Siêu âm Doppler thai").Sum(x => GetEffectiveCount(x, ptFilter)),
                     SaXg = g.Where(x => x.GroupBucket == "Siêu âm" && x.LoaiSieuAm == "Siêu âm Xơ gan").Sum(x => GetEffectiveCount(x, ptFilter)),
@@ -202,11 +287,12 @@ namespace HisStats
                 .ThenBy(x => x.Doctor)
                 .ToList();
 
-            int tSaThuong = 0, tSaMm = 0, tSaThai = 0, tSaXg = 0, tSa3d4d = 0, tSaTim = 0;
+            int tSaThuong = 0, tSaDauDo = 0, tSaMm = 0, tSaThai = 0, tSaXg = 0, tSa3d4d = 0, tSaTim = 0;
             int tXqKts = 0, tXqOther = 0, tCt = 0, tMri = 0, tTotal = 0;
             for (int i = 0; i < rows.Count; i++)
             {
                 tSaThuong += rows[i].SaThuong;
+                tSaDauDo += rows[i].SaDauDo;
                 tSaMm += rows[i].SaMm;
                 tSaThai += rows[i].SaThai;
                 tSaXg += rows[i].SaXg;
@@ -223,6 +309,7 @@ namespace HisStats
                     TextCell(rows[i].Doctor, 0),
                     NumCell(rows[i].Patients, 1),
                     NumCell(rows[i].SaThuong, 1),
+                    NumCell(rows[i].SaDauDo, 1),
                     NumCell(rows[i].SaMm, 1),
                     NumCell(rows[i].SaThai, 1),
                     NumCell(rows[i].SaXg, 1),
@@ -241,6 +328,7 @@ namespace HisStats
                 TextCell("TỔNG CỘNG", 3),
                 NumCell(ShiftFilter.CountUniquePatients(records), 4),
                 NumCell(tSaThuong, 4),
+                NumCell(tSaDauDo, 4),
                 NumCell(tSaMm, 4),
                 NumCell(tSaThai, 4),
                 NumCell(tSaXg, 4),

@@ -568,11 +568,12 @@ namespace HisStats
             // 3. Subtypes (SA + X-Quang)
             _categoryAllItems = new List<CategoryBarItem>();
             string[] usNames = new string[] {
-                "Siêu âm thường", "Siêu âm Mạch máu", "Siêu âm Doppler thai",
+                "Siêu âm thường", "Siêu âm đầu dò", "Siêu âm Mạch máu", "Siêu âm Doppler thai",
                 "Siêu âm Xơ gan", "Siêu âm 3D/4D", "Siêu âm Tim"
             };
             Color[] usColors = new Color[] {
                 Color.FromArgb(2, 132, 199),
+                Color.FromArgb(20, 184, 166),
                 Color.FromArgb(14, 165, 233),
                 Color.FromArgb(56, 189, 248),
                 Color.FromArgb(99, 102, 241),

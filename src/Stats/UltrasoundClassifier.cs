@@ -104,12 +104,17 @@ namespace HisStats
                 (ContainsAny(svc, "doppler") && ContainsAny(svc, "thai", "san", "nhau", "tu cung")))
                 return "Siêu âm Doppler thai";
 
-            // 5. Siêu âm Mạch máu
+            // 5. Siêu âm Mạch máu (bao gồm động mạch thận, Doppler tinh hoàn...)
             if (ContainsAny(svc, "doppler", "mach mau", "dong mach", "tinh mach", "canh",
-                "dot song", "mach than", "mach cua", "chi duoi", "chi tren", "tinh mach cua"))
+                "dot song", "dong mach than", "tinh mach than", "mach mau than",
+                "mach than", "mach cua", "chi duoi", "chi tren", "tinh mach cua"))
                 return "Siêu âm Mạch máu";
 
-            // 6. Siêu âm thường (mặc định cho ổ bụng, tuyến giáp, tuyến vú, phần mềm, khớp, sản phụ khoa thường...)
+            // 6. Siêu âm đầu dò (âm đạo, trực tràng, đo chiều dài kênh cổ tử cung qua đầu dò...)
+            if (ContainsAny(svc, "dau do", "duong am dao", "qua am dao", "nga am dao", "duong truc trang", "qua truc trang"))
+                return "Siêu âm đầu dò";
+
+            // 7. Siêu âm thường (mặc định cho ổ bụng, tuyến giáp, tuyến vú, phần mềm, khớp, sản phụ khoa thường...)
             return "Siêu âm thường";
         }
 

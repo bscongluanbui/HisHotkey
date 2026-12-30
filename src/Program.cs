@@ -1726,6 +1726,11 @@ namespace HisHotkey
                         HisStats.UltrasoundClassifier.IsImagingBucket(HisStats.UltrasoundClassifier.ClassifyServiceGroupBucket("CỘNG HƯỞNG TỪ", "")) &&
                         !HisStats.UltrasoundClassifier.IsImagingBucket(HisStats.UltrasoundClassifier.ClassifyServiceGroupBucket("XÉT NGHIỆM", "")) &&
                         HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm Doppler mạch máu chi dưới") == "Siêu âm Mạch máu" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm động mạch thận") == "Siêu âm Mạch máu" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm Doppler động mạch thận hai bên") == "Siêu âm Mạch máu" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm Doppler tinh hoàn, mào tinh hoàn hai bên") == "Siêu âm Mạch máu" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm tử cung buồng trứng qua đường âm đạo") == "Siêu âm đầu dò" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm đầu dò (đo chiều dài kênh cổ tử cung)") == "Siêu âm đầu dò" &&
                         HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm Doppler thai") == "Siêu âm Doppler thai" &&
                         HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm đàn hồi mô gan (xơ gan)") == "Siêu âm Xơ gan" &&
                         HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm thai 4D") == "Siêu âm 3D/4D" &&
@@ -1763,7 +1768,8 @@ namespace HisHotkey
                         new HisStats.CaseRecord { Stt = 1, MaYTe = "BN01", TenBenhNhan = "BN Mot", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm", TenDichVu = "Siêu âm ổ bụng", IsUltrasound = true, LoaiSieuAm = "Siêu âm thường", HasApprover = true, NguoiDuyet = "BS A", ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 15, 0), LuotNgoaiTru = 1, TongLuot = 1 },
                         new HisStats.CaseRecord { Stt = 2, MaYTe = "BN01", TenBenhNhan = "BN Mot", NhomDichVu = "X-QUANG", GroupBucket = "X-Quang", TenDichVu = "Chụp X-quang ngực thẳng (KTS)", LoaiXQuang = "X-Quang (KTS)", HasApprover = true, NguoiDuyet = "BS A", ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 25, 0), LuotNgoaiTru = 1, TongLuot = 1 },
                         new HisStats.CaseRecord { Stt = 3, MaYTe = "BN02", TenBenhNhan = "BN Hai", NhomDichVu = "CT", GroupBucket = "CT", TenDichVu = "CT sọ não", HasApprover = true, NguoiDuyet = "BS B", ThoiGianDuyet = new DateTime(2026, 12, 30, 17, 10, 0), LuotNoiTru = 1, TongLuot = 1 },
-                        new HisStats.CaseRecord { Stt = 4, MaYTe = "BN03", TenBenhNhan = "BN Ba", NhomDichVu = "MRI", GroupBucket = "MRI", TenDichVu = "MRI cột sống thắt lưng", HasApprover = true, NguoiDuyet = "BS B", ThoiGianDuyet = new DateTime(2026, 12, 30, 19, 30, 0), LuotNoiTru = 1, TongLuot = 1 }
+                        new HisStats.CaseRecord { Stt = 4, MaYTe = "BN03", TenBenhNhan = "BN Ba", NhomDichVu = "MRI", GroupBucket = "MRI", TenDichVu = "MRI cột sống thắt lưng", HasApprover = true, NguoiDuyet = "BS B", ThoiGianDuyet = new DateTime(2026, 12, 30, 19, 30, 0), LuotNoiTru = 1, TongLuot = 1 },
+                        new HisStats.CaseRecord { Stt = 5, MaYTe = "BN04", TenBenhNhan = "BN Bon", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm", TenDichVu = "Siêu âm tử cung buồng trứng qua đường âm đạo", IsUltrasound = true, LoaiSieuAm = "Siêu âm đầu dò", HasApprover = true, NguoiDuyet = "BS A", ThoiGianDuyet = new DateTime(2026, 12, 30, 10, 0, 0), LuotNgoaiTru = 1, TongLuot = 1 }
                     };
                     HisStats.RisExcelExporter.ExportWorkbook(tmpXlsx9, syn9, "Tất cả", "30/12/2026", "Toàn khoa");
                     using (System.IO.Compression.ZipArchive zip = System.IO.Compression.ZipFile.OpenRead(tmpXlsx9))
@@ -1774,7 +1780,7 @@ namespace HisHotkey
                             if (ent.FullName.StartsWith("xl/worksheets/sheet", StringComparison.OrdinalIgnoreCase) && ent.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
                                 sheetCount++;
                         }
-                        test9bOk = (new FileInfo(tmpXlsx9).Length > 2000) && (sheetCount == 6);
+                        test9bOk = (new FileInfo(tmpXlsx9).Length > 2000) && (sheetCount == 7);
                     }
                 }
                 catch (Exception ex9b)
@@ -1786,7 +1792,7 @@ namespace HisHotkey
                 {
                     try { if (File.Exists(tmpXlsx9)) File.Delete(tmpXlsx9); } catch { }
                 }
-                report.AppendLine((test9bOk ? "[PASS]" : "[FAIL]") + " 9b. Integrated RisExcelExporter 6-sheet OpenXML export");
+                report.AppendLine((test9bOk ? "[PASS]" : "[FAIL]") + " 9b. Integrated RisExcelExporter 7-sheet OpenXML export");
                 if (!test9bOk) allPassed = false;
 
                 // 9c. DataCleanupHelper & DataCleanupDialog folder-row non-overlap
@@ -2410,6 +2416,380 @@ namespace HisHotkey
                 }
                 report.AppendLine((test9kOk ? "[PASS]" : "[FAIL]") + " 9k. Windows 7/8.1/10 TLS 1.2 protocol selection & error classifier");
                 if (!test9kOk) allPassed = false;
+
+                // 9l. Long-range export adaptive timeouts, file completion lock check, open-file prompt & streaming XmlReader parser
+                bool test9lOk = false;
+                string tmp9lDir = Path.Combine(Path.GetTempPath(), "HisHotkeyLongExportTest_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    DateTime d9lBase = new DateTime(2026, 12, 1);
+                    int i1, h1, i7, h7, i14, h14, i31, h31;
+                    HisStats.HisReportRunner.ComputeExportTimeouts(d9lBase, d9lBase, out i1, out h1);
+                    HisStats.HisReportRunner.ComputeExportTimeouts(d9lBase, d9lBase.AddDays(6), out i7, out h7);
+                    HisStats.HisReportRunner.ComputeExportTimeouts(d9lBase, d9lBase.AddDays(13), out i14, out h14);
+                    HisStats.HisReportRunner.ComputeExportTimeouts(d9lBase, d9lBase.AddDays(30), out i31, out h31);
+                    bool timeout9lOk = (i1 == 90000 && h1 == 240000) &&
+                                       (i7 == 180000 && h7 == 420000) &&
+                                       (i14 == 300000 && h14 == 720000) &&
+                                       (i31 == 480000 && h31 == 1200000);
+
+                    bool fmt9lOk =
+                        HisStats.HisReportRunner.FormatElapsedMmSs(TimeSpan.FromSeconds(75)) == "01:15" &&
+                        HisStats.HisReportRunner.FormatElapsedMmSs(TimeSpan.Zero) == "00:00" &&
+                        HisStats.HisReportRunner.FormatElapsedMmSs(TimeSpan.FromSeconds(725)) == "12:05";
+
+                    bool prompt9lOk =
+                        HisStats.HisReportRunner.IsOpenExportedFilePrompt("Xuất file thành công. Bạn có muốn mở file vừa xuất?") &&
+                        HisStats.HisReportRunner.IsOpenExportedFilePrompt("Bạn có muốn mở tệp không?") &&
+                        HisStats.HisReportRunner.IsOpenExportedFilePrompt("Export completed. Do you want to open file?") &&
+                        HisStats.HisReportRunner.IsOpenExportedFilePrompt("Bạn có muốn xem file?") &&
+                        !HisStats.HisReportRunner.IsOpenExportedFilePrompt("Không có dữ liệu để xuất");
+
+                    Directory.CreateDirectory(tmp9lDir);
+                    string trunc9l = Path.Combine(tmp9lDir, "trunc.xlsx");
+                    File.WriteAllBytes(trunc9l, new byte[50]);
+                    string miss9l = Path.Combine(tmp9lDir, "missing.xlsx");
+                    string valid9l = Path.Combine(tmp9lDir, "valid_3000.xlsx");
+
+                    using (FileStream fs9l = new FileStream(valid9l, FileMode.Create, FileAccess.Write, FileShare.None))
+                    using (System.IO.Compression.ZipArchive zip9l = new System.IO.Compression.ZipArchive(fs9l, System.IO.Compression.ZipArchiveMode.Create, false))
+                    {
+                        System.IO.Compression.ZipArchiveEntry eSs = zip9l.CreateEntry("xl/sharedStrings.xml");
+                        using (StreamWriter sw = new StreamWriter(eSs.Open(), Encoding.UTF8))
+                        {
+                            sw.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?><sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
+                            sw.Write("<si><t>Từ ngày 01/12/2026 đến ngày 30/12/2026</t></si>"); // 0
+                            sw.Write("<si><t>STT</t></si>"); // 1
+                            sw.Write("<si><t>Mã y tế</t></si>"); // 2
+                            sw.Write("<si><t>Tên bệnh nhân</t></si>"); // 3
+                            sw.Write("<si><t>Nhóm dịch vụ</t></si>"); // 4
+                            sw.Write("<si><t>Tên dịch vụ</t></si>"); // 5
+                            sw.Write("<si><t>Người duyệt</t></si>"); // 6
+                            sw.Write("<si><t>Thời gian duyệt</t></si>"); // 7
+                            sw.Write("<si><t>Ngoại trú</t></si>"); // 8
+                            sw.Write("<si><t>Nội trú</t></si>"); // 9
+                            sw.Write("<si><t>Tổng lượt</t></si>"); // 10
+                            sw.Write("<si><t>Bác sĩ chỉ định • BS CHỈ ĐỊNH TEST (ID 101)</t></si>"); // 11
+                            sw.Write("<si><r><t>SIÊU </t></r><r><t>ÂM</t></r><rPh><t>IGNORED_PHONETIC</t></rPh></si>"); // 12
+                            sw.Write("<si><t>Siêu âm ổ bụng tổng quát</t></si>"); // 13
+                            sw.Write("<si><t>BS DUYỆT MẪU</t></si>"); // 14
+                            sw.Write("<si><t>TỔNG CỘNG</t></si>"); // 15
+                            sw.Write("<si/>"); // 16 empty
+                            sw.Write("</sst>");
+                        }
+
+                        System.IO.Compression.ZipArchiveEntry eSh = zip9l.CreateEntry("xl/worksheets/sheet1.xml");
+                        using (StreamWriter sw = new StreamWriter(eSh.Open(), Encoding.UTF8))
+                        {
+                            sw.Write("<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>");
+                            sw.Write("<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c></row>");
+                            sw.Write("<row r=\"2\">" +
+                                     "<c r=\"A2\" t=\"s\"><v>1</v></c>" +
+                                     "<c r=\"B2\" t=\"s\"><v>2</v></c>" +
+                                     "<c r=\"C2\" t=\"s\"><v>3</v></c>" +
+                                     "<c r=\"D2\" t=\"s\"><v>4</v></c>" +
+                                     "<c r=\"E2\" t=\"s\"><v>5</v></c>" +
+                                     "<c r=\"F2\" t=\"s\"><v>6</v></c>" +
+                                     "<c r=\"G2\" t=\"s\"><v>7</v></c>" +
+                                     "<c r=\"H2\" t=\"s\"><v>8</v></c>" +
+                                     "<c r=\"I2\" t=\"s\"><v>9</v></c>" +
+                                     "<c r=\"J2\" t=\"s\"><v>10</v></c></row>");
+                            sw.Write("<row r=\"3\"><c r=\"A3\" t=\"s\"><v>11</v></c></row>");
+                            for (int ri = 1; ri <= 3000; ri++)
+                            {
+                                int xmlRow = ri + 3;
+                                sw.Write("<row r=\"");
+                                sw.Write(xmlRow);
+                                sw.Write("\"><c r=\"A");
+                                sw.Write(xmlRow);
+                                sw.Write("\"><v>");
+                                sw.Write(ri);
+                                sw.Write("</v></c><c r=\"B");
+                                sw.Write(xmlRow);
+                                sw.Write("\" t=\"inlineStr\"><is><t>BN");
+                                sw.Write(ri);
+                                sw.Write("</t><rPh><t>NO</t></rPh></is></c><c r=\"C");
+                                sw.Write(xmlRow);
+                                sw.Write("\" t=\"inlineStr\"><is><r><t>NGUYỄN </t></r><r><t>TEST</t></r></is></c><c r=\"D");
+                                sw.Write(xmlRow);
+                                sw.Write("\" t=\"s\"><v>12</v></c><c r=\"E");
+                                sw.Write(xmlRow);
+                                sw.Write("\" t=\"s\"><v>13</v></c><c r=\"F");
+                                sw.Write(xmlRow);
+                                sw.Write("\" t=\"s\"><v>14</v></c><c r=\"G");
+                                sw.Write(xmlRow);
+                                sw.Write("\" t=\"inlineStr\"><is><t>15/12/2026 09:30:00</t></is></c><c r=\"H");
+                                sw.Write(xmlRow);
+                                sw.Write("\"><v>1</v></c><c r=\"I");
+                                sw.Write(xmlRow);
+                                sw.Write("\"><v>0</v></c><c r=\"J");
+                                sw.Write(xmlRow);
+                                sw.Write("\"><v>1</v></c></row>");
+                            }
+                            sw.Write("<row r=\"3004\"><c r=\"A3004\" t=\"s\"><v>15</v></c><c r=\"H3004\"><v>3000</v></c><c r=\"I3004\"><v>0</v></c><c r=\"J3004\"><v>3000</v></c></row>");
+                            sw.Write("</sheetData></worksheet>");
+                        }
+                    }
+
+                    bool missComplete = HisStats.HisReportRunner.IsExcelFileWriteComplete(miss9l);
+                    bool truncComplete = HisStats.HisReportRunner.IsExcelFileWriteComplete(trunc9l);
+                    bool lockedComplete;
+                    using (FileStream lockFs9l = new FileStream(valid9l, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+                    {
+                        lockedComplete = HisStats.HisReportRunner.IsExcelFileWriteComplete(valid9l);
+                    }
+                    bool unlockedComplete = HisStats.HisReportRunner.IsExcelFileWriteComplete(valid9l);
+                    bool lock9lOk = !missComplete && !truncComplete && !lockedComplete && unlockedComplete;
+
+                    System.Diagnostics.Stopwatch sw9l = System.Diagnostics.Stopwatch.StartNew();
+                    HisStats.ParsedReportResult parsed9l = HisStats.RisExcelParser.ParseFile(valid9l);
+                    sw9l.Stop();
+                    bool parse9lOk = parsed9l.ParsedTotal == 3000 &&
+                                     parsed9l.ReportGrandTotal.HasValue &&
+                                     parsed9l.ReportGrandTotal.Value == 3000 &&
+                                     parsed9l.Warnings.Count == 0 &&
+                                     parsed9l.Records.Count == 3000 &&
+                                     parsed9l.Records[0].NhomDichVu == "SIÊU ÂM" &&
+                                     parsed9l.Records[0].MaYTe == "BN1" &&
+                                     parsed9l.Records[0].TenBenhNhan == "NGUYỄN TEST" &&
+                                     parsed9l.Records[0].BacSiChiDinh == "BS CHỈ ĐỊNH TEST" &&
+                                     sw9l.ElapsedMilliseconds < 3000;
+
+                    test9lOk = timeout9lOk && fmt9lOk && prompt9lOk && lock9lOk && parse9lOk;
+                    if (!test9lOk)
+                    {
+                        report.AppendLine("  9l detail: to=" + timeout9lOk + " fmt=" + fmt9lOk + " prompt=" + prompt9lOk +
+                                          " lock=" + lock9lOk + " parse=" + parse9lOk +
+                                          " total=" + parsed9l.ParsedTotal + " grand=" + parsed9l.ReportGrandTotal +
+                                          " warn=" + parsed9l.Warnings.Count + " ms=" + sw9l.ElapsedMilliseconds +
+                                          " nhom='" + (parsed9l.Records.Count > 0 ? parsed9l.Records[0].NhomDichVu : "") + "'");
+                    }
+                }
+                catch (Exception ex9l)
+                {
+                    test9lOk = false;
+                    report.AppendLine("  9l error: " + ex9l.Message);
+                }
+                finally
+                {
+                    try { if (Directory.Exists(tmp9lDir)) Directory.Delete(tmp9lDir, true); } catch { }
+                }
+                report.AppendLine((test9lOk ? "[PASS]" : "[FAIL]") + " 9l. Long-range export timeouts, lock check, open-file prompt & streaming XmlReader parser (3000 rows)");
+                if (!test9lOk) allPassed = false;
+
+                // 9m. HIS-side NhomDichVu 6-group matching, no-data detection, config round-trip & lossless merged .xlsx writer
+                bool test9mOk = false;
+                string tmp9mDir = Path.Combine(Path.GetTempPath(), "HisHotkeyCdhaMergeTest_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    List<string> liveCombo9m = new List<string>
+                    {
+                        "XÉT NGHIỆM", "XÉT NGHIỆM HUYẾT HỌC", "XÉT NGHIỆM SINH HOÁ _ MÁU", "XÉT NGHIỆM VI SINH",
+                        "XÉT NGHIỆM GIẢI PHẪU BỆNH", "XÉT NGHIỆM UNG BƯỚU - XÓA", "XÉT NGHIỆM (KSK 01)", "XÉT NGHIỆM (KSK LẺ)",
+                        "CHẨN ĐOÁN HÌNH ẢNH", "SIÊU ÂM TIM DOPPLER MÀU", "X - QUANG ", "CT - SCANNER",
+                        "ĐO TIM THAI - XÓA", "SIÊU ÂM", "NỘI SOI TMH", "X-QUANG (KTS)",
+                        "CHỤP MRI", "NỘI SOI ĐẠI - TRỰC TRÀNG", "ĐO MẬT ĐỘ XƯƠNG ", "THĂM DÒ CHỨC NĂNG",
+                        "CHỤP OCT MẮT", "NỘI SOI DẠ DÀY", "SOI CTC", "ĐIỆN TIM",
+                        "ĐO ĐIỆN CƠ", "RĂNG HÀM MẶT", "PHỤ SẢN - XÓA", "NGOẠI - XÓA",
+                        "KHÁC - XÓA", "KHÁM BỆNH", "PHẪU THUẬT", "MẮT",
+                        "TAI MŨI HỌNG", "RĂNG HÀM MẶT", "NGOẠI", "PHỤ SẢN",
+                        "NHI - XÓA                                ", "THỦ THUẬT", "MẮT", "TAI MŨI HỌNG",
+                        "RĂNG HÀM MẶT", "PHỤ SẢN", "NHI                                               ", "NGOẠI ",
+                        "THỦ THUẬT KHÁC", "DA LIỄU", "VẬT LÝ TRỊ LIỆU", "HỒI SỨC CẤP CỨU",
+                        "KHÁM SỨC KHỎE LẺ", "DVYT", "CẤP CỨU NGOẠI VIỆN 115", "BACSIGIADINH",
+                        "KHÁM SỨC KHỎE THUYỀN VIÊN", "KHÁM SỨC KHỎE KHÁCH SẠN", "TIÊM NGỪA", "KHÁM CHUYÊN KHOA",
+                        "NHA KHOA KỸ THUẬT CAO - XÓA", "DV Giường Bệnh"
+                    };
+
+                    List<HisStats.HisReportRunner.MatchedComboGroup> all6 =
+                        HisStats.HisReportRunner.MatchImagingComboItems(liveCombo9m, new List<string>(HisStats.StatsConfig.DefaultHisImagingGroupKeys));
+                    bool matchAll6Ok = all6.Count == 6 &&
+                                       all6[0].ComboIndex == 13 && all6[0].Key == "SA" &&
+                                       all6[1].ComboIndex == 9 && all6[1].Key == "SA_TIM" &&
+                                       all6[2].ComboIndex == 15 && all6[2].Key == "XQ_KTS" &&
+                                       all6[3].ComboIndex == 10 && all6[3].Key == "XQ" &&
+                                       all6[4].ComboIndex == 11 && all6[4].Key == "CT" &&
+                                       all6[5].ComboIndex == 16 && all6[5].Key == "MRI";
+
+                    List<HisStats.HisReportRunner.MatchedComboGroup> sub2 =
+                        HisStats.HisReportRunner.MatchImagingComboItems(liveCombo9m, new List<string> { "CT", "MRI" });
+                    bool matchSub2Ok = sub2.Count == 2 &&
+                                       sub2[0].ComboIndex == 11 && sub2[0].Key == "CT" &&
+                                       sub2[1].ComboIndex == 16 && sub2[1].Key == "MRI";
+
+                    bool noData9mOk =
+                        HisStats.HisReportRunner.LooksLikeNoDataMessage("Không có dữ liệu") &&
+                        HisStats.HisReportRunner.LooksLikeNoDataMessage("Không tìm thấy dữ liệu để xuất") &&
+                        HisStats.HisReportRunner.LooksLikeNoDataMessage("No data") &&
+                        !HisStats.HisReportRunner.LooksLikeNoDataMessage("Lỗi kết nối cơ sở dữ liệu");
+
+                    HisStats.StatsConfig cfg9m = new HisStats.StatsConfig();
+                    cfg9m.FilterImagingGroupsOnHis = false;
+                    cfg9m.SelectedHisImagingGroups = new List<string> { "CT", "MRI", "BAD_KEY", "ct" };
+                    HisStats.StatsConfig rt9m = HisStats.StatsConfig.Deserialize(cfg9m.Serialize());
+                    HisStats.StatsConfig legacy9m = HisStats.StatsConfig.Deserialize("{\"ShowFloatingButton\":true}");
+                    bool cfg9mOk = !rt9m.FilterImagingGroupsOnHis &&
+                                   rt9m.SelectedHisImagingGroups.Count == 2 &&
+                                   rt9m.SelectedHisImagingGroups[0] == "CT" &&
+                                   rt9m.SelectedHisImagingGroups[1] == "MRI" &&
+                                   legacy9m.FilterImagingGroupsOnHis &&
+                                   legacy9m.SelectedHisImagingGroups.Count == 6;
+
+                    HisStats.ParsedReportResult partA9m = new HisStats.ParsedReportResult();
+                    partA9m.DateRangeSubtitle = "Từ ngày 19/12/2026 đến ngày 30/12/2026";
+                    partA9m.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 1, MaYTe = "BN101", TenBenhNhan = "NGUYỄN VĂN A\u000B",
+                        NhomDichVu = "SIÊU ÂM", TenDichVu = "Siêu âm ổ bụng tổng quát",
+                        HasApprover = true, NguoiDuyet = "BS DUYỆT 1", BacSiChiDinh = "BS CHỈ ĐỊNH A",
+                        ThoiGianDuyetRaw = "20/12/2026 08:15:00", LuotNgoaiTru = 1, LuotNoiTru = 0, TongLuot = 1
+                    });
+                    partA9m.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 2, MaYTe = "BN102", TenBenhNhan = "TRẦN THỊ B",
+                        NhomDichVu = "SIÊU ÂM", TenDichVu = "Siêu âm tuyến giáp",
+                        HasApprover = true, NguoiDuyet = "BS DUYỆT 1", BacSiChiDinh = "BS CHỈ ĐỊNH A",
+                        ThoiGianDuyetRaw = "21/12/2026 09:20:00", LuotNgoaiTru = 0, LuotNoiTru = 1, TongLuot = 1
+                    });
+
+                    HisStats.ParsedReportResult partB9m = new HisStats.ParsedReportResult();
+                    partB9m.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 1, MaYTe = "BN201", TenBenhNhan = "LÊ VĂN C",
+                        NhomDichVu = "CT - SCANNER", TenDichVu = "Chụp CT bụng chậu (Không cản quang)",
+                        HasApprover = true, NguoiDuyet = "BS DUYỆT 2", BacSiChiDinh = "BS CHỈ ĐỊNH B",
+                        ThoiGianDuyetRaw = "22/12/2026 14:05:00", LuotNgoaiTru = 1, LuotNoiTru = 0, TongLuot = 1
+                    });
+
+                    HisStats.ParsedReportResult merged9m = HisStats.RisExcelParser.MergeParsedReports(
+                        new List<HisStats.ParsedReportResult> { partA9m, partB9m },
+                        new DateTime(2026, 12, 19),
+                        new DateTime(2026, 12, 30),
+                        "BS LOGIN",
+                        false,
+                        6);
+
+                    Directory.CreateDirectory(tmp9mDir);
+                    string mergedPath9m = Path.Combine(tmp9mDir, "merged_cdha.xlsx");
+                    HisStats.RisExcelParser.WriteMergedRisReportXlsx(mergedPath9m, merged9m);
+                    bool fileComplete9m = HisStats.HisReportRunner.IsExcelFileWriteComplete(mergedPath9m);
+                    HisStats.ParsedReportResult reloaded9m = HisStats.RisExcelParser.ParseFile(mergedPath9m);
+
+                    bool merge9mOk = fileComplete9m &&
+                                     reloaded9m.ParsedTotal == 3 &&
+                                     reloaded9m.ReportGrandTotal.HasValue &&
+                                     reloaded9m.ReportGrandTotal.Value == 3 &&
+                                     reloaded9m.Records.Count == 3 &&
+                                     reloaded9m.Warnings.Count == 0 &&
+                                     reloaded9m.Records[0].BacSiChiDinh == "BS CHỈ ĐỊNH A" &&
+                                     reloaded9m.Records[2].BacSiChiDinh == "BS CHỈ ĐỊNH B" &&
+                                     reloaded9m.Records[0].NhomDichVu == "SIÊU ÂM" &&
+                                     reloaded9m.Records[0].TenBenhNhan == "NGUYỄN VĂN A" &&
+                                     reloaded9m.Records[2].NhomDichVu == "CT - SCANNER";
+
+                    test9mOk = matchAll6Ok && matchSub2Ok && noData9mOk && cfg9mOk && merge9mOk;
+                    if (!test9mOk)
+                    {
+                        report.AppendLine("  9m detail: all6=" + matchAll6Ok + " sub2=" + matchSub2Ok +
+                                          " noData=" + noData9mOk + " cfg=" + cfg9mOk + " merge=" + merge9mOk +
+                                          " all6Cnt=" + all6.Count + " rCnt=" + reloaded9m.Records.Count +
+                                          " warn=" + reloaded9m.Warnings.Count);
+                    }
+                }
+                catch (Exception ex9m)
+                {
+                    test9mOk = false;
+                    report.AppendLine("  9m error: " + ex9m.Message);
+                }
+                finally
+                {
+                    try { if (Directory.Exists(tmp9mDir)) Directory.Delete(tmp9mDir, true); } catch { }
+                }
+                report.AppendLine((test9mOk ? "[PASS]" : "[FAIL]") + " 9m. HIS 6-group CĐHA matching, no-data detection, config & lossless merged .xlsx");
+                if (!test9mOk) allPassed = false;
+
+                // 9n. 'Siêu âm theo Bác sĩ' tab #2 ordering, updated subtypes, drilldown & back button
+                bool test9nOk = false;
+                try
+                {
+                    float sc9n = HisQuickHistory.Win32Helper.GetSystemDpiScale();
+                    HisStats.ParsedReportResult rep9n = new HisStats.ParsedReportResult();
+                    rep9n.DateRangeSubtitle = "Từ ngày 30/12/2026 đến ngày 30/12/2026";
+                    rep9n.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 1, MaYTe = "U1", TenBenhNhan = "BN 1", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm ổ bụng"),
+                        TenDichVu = "Siêu âm ổ bụng", HasApprover = true, NguoiDuyet = "BS SA 1",
+                        ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 0, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9n.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 2, MaYTe = "U2", TenBenhNhan = "BN 2", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm tử cung buồng trứng qua đường âm đạo"),
+                        TenDichVu = "Siêu âm tử cung buồng trứng qua đường âm đạo", HasApprover = true, NguoiDuyet = "BS SA 1",
+                        ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 10, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9n.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 3, MaYTe = "U3", TenBenhNhan = "BN 3", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm đầu dò (đo chiều dài kênh cổ tử cung)"),
+                        TenDichVu = "Siêu âm đầu dò (đo chiều dài kênh cổ tử cung)", HasApprover = true, NguoiDuyet = "BS SA 1",
+                        ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 20, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9n.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 4, MaYTe = "U4", TenBenhNhan = "BN 4", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm động mạch thận"),
+                        TenDichVu = "Siêu âm động mạch thận", HasApprover = true, NguoiDuyet = "BS SA 1",
+                        ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 30, 0), LuotNoiTru = 1, TongLuot = 1
+                    });
+                    rep9n.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 5, MaYTe = "U5", TenBenhNhan = "BN 5", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm Doppler tinh hoàn, mào tinh hoàn hai bên"),
+                        TenDichVu = "Siêu âm Doppler tinh hoàn, mào tinh hoàn hai bên", HasApprover = true, NguoiDuyet = "BS SA 1",
+                        ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 40, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9n.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 6, MaYTe = "U6", TenBenhNhan = "BN 6", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm tuyến giáp"),
+                        TenDichVu = "Siêu âm tuyến giáp", HasApprover = true, NguoiDuyet = "BS SA 2",
+                        ThoiGianDuyet = new DateTime(2026, 12, 30, 9, 0, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9n.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 7, MaYTe = "X1", TenBenhNhan = "BN 7", NhomDichVu = "X-QUANG (KTS)", GroupBucket = "X-Quang",
+                        IsUltrasound = false, LoaiXQuang = "X-Quang (KTS)",
+                        TenDichVu = "Phổi thẳng (KTS)", HasApprover = true, NguoiDuyet = "BS XQ ONLY",
+                        ThoiGianDuyet = new DateTime(2026, 12, 30, 9, 10, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9n.ParsedTotal = 7;
+
+                    using (Form h9n = new Form())
+                    {
+                        h9n.StartPosition = FormStartPosition.Manual;
+                        h9n.Location = new System.Drawing.Point(-2600, -2600);
+                        h9n.Size = new System.Drawing.Size((int)Math.Round(1140 * sc9n), (int)Math.Round(720 * sc9n));
+                        h9n.Show();
+                        using (HisStats.StatsDashboardPanel sp9n = new HisStats.StatsDashboardPanel(h9n, sc9n, delegate { return true; }, delegate { return false; }, null, null))
+                        {
+                            h9n.Controls.Add(sp9n);
+                            Application.DoEvents();
+                            test9nOk = sp9n.VerifyUsByDoctorTabForTest(rep9n);
+                            sp9n.Shutdown();
+                            h9n.Controls.Remove(sp9n);
+                        }
+                        h9n.Close();
+                    }
+                }
+                catch (Exception ex9n)
+                {
+                    test9nOk = false;
+                    report.AppendLine("  9n error: " + ex9n.Message);
+                }
+                report.AppendLine((test9nOk ? "[PASS]" : "[FAIL]") + " 9n. 'Siêu âm theo Bác sĩ' tab #2, đầu dò/mạch máu, drilldown & back");
+                if (!test9nOk) allPassed = false;
 
                 try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
                 try { HisStats.Win32Helper.CleanupRemoteBuffers(); } catch { }
