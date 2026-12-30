@@ -58,7 +58,13 @@ namespace HisHotkey
             public IntPtr RbNghiNgo;
             public IntPtr RbBenhLy;
             public int LastPartialStatusRescanTick;
+            public int LastHiddenRescanTick;
             public List<string> LastItems;
+        }
+
+        private class UiaCancelFlag
+        {
+            public volatile bool Cancelled;
         }
 
         private class StatusTrackState
@@ -90,7 +96,12 @@ namespace HisHotkey
         private readonly Dictionary<IntPtr, ComboTrackState> _comboStates = new Dictionary<IntPtr, ComboTrackState>();
         private readonly Dictionary<IntPtr, StatusTrackState> _statusStates = new Dictionary<IntPtr, StatusTrackState>();
         private readonly Dictionary<IntPtr, CachedWindowControls> _windowCache = new Dictionary<IntPtr, CachedWindowControls>();
+        private readonly Dictionary<IntPtr, int> _nonClsBackoffTicks = new Dictionary<IntPtr, int>();
         private readonly object _comboLock = new object();
+        private static readonly object _uiaLock = new object();
+        private static long _uiaInFlightGen = 0;
+        private static bool _uiaInFlightActive = false;
+        private static IntPtr _uiaInFlightHwnd = IntPtr.Zero;
 
         public event Action<string> LogMessage;
         public event Action<string, string> ErrorAlert;
@@ -182,7 +193,7 @@ namespace HisHotkey
 
             // Check if user pressed hotkey while already inside the Review Popup (VMRPT09)
             List<HisControlInfo> initialControls = Win32Interop.ScanWindowControls(rootHwnd, pid);
-            HisControlInfo btnKhoa = FindApproveButton(initialControls);
+            HisControlInfo btnKhoa = FindApproveButton(initialControls, true);
             if (btnKhoa == null && LooksLikeReviewPopup(rootHwnd, initialControls))
             {
                 IntPtr mainHis;
@@ -206,7 +217,9 @@ namespace HisHotkey
                 // Try all top-level windows of this PID in case foreground was a sub-window
                 IntPtr popupCandidate = IntPtr.Zero;
                 IntPtr mainHisCandidate = IntPtr.Zero;
-                HisControlInfo lblKhoaCandidate = null;
+                List<HisControlInfo> mainCandidateControls = null;
+                HisControlInfo btnKhoaCandidate = null;
+                int visibleMainCount = 0;
                 List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
                 for (int i = 0; i < topWins.Count; i++)
                 {
@@ -216,32 +229,40 @@ namespace HisHotkey
                     {
                         popupCandidate = w;
                     }
-                    HisControlInfo candidateKhoa = FindApproveButton(cs);
-                    if (candidateKhoa != null && mainHisCandidate == IntPtr.Zero)
+                    HisControlInfo candidateKhoa = FindApproveButton(cs, true);
+                    if (candidateKhoa != null)
                     {
-                        mainHisCandidate = w;
-                        initialControls = cs;
-                        btnKhoa = candidateKhoa;
-                        lblKhoaCandidate = FindControlByName(cs, "lbTenNguoiKhoa");
+                        visibleMainCount++;
+                        if (mainHisCandidate == IntPtr.Zero)
+                        {
+                            mainHisCandidate = w;
+                            mainCandidateControls = cs;
+                            btnKhoaCandidate = candidateKhoa;
+                        }
                     }
                 }
                 if (popupCandidate != IntPtr.Zero)
                 {
-                    IntPtr lblKhoaHwnd = (lblKhoaCandidate != null) ? lblKhoaCandidate.Hwnd : IntPtr.Zero;
-                    if (mainHisCandidate == IntPtr.Zero || btnKhoa == null || !VerifyMainWindowStrictlyApproved(mainHisCandidate, pid, btnKhoa.Hwnd, lblKhoaHwnd))
+                    IntPtr mainHisForPopup;
+                    IntPtr mainBtnForPopup;
+                    IntPtr mainLblForPopup;
+                    bool foundMainForPopup = FindMainHisApprovalHandles(pid, popupCandidate, out mainHisForPopup, out mainBtnForPopup, out mainLblForPopup);
+                    if (!foundMainForPopup || !VerifyMainWindowStrictlyApproved(mainHisForPopup, pid, mainBtnForPopup, mainLblForPopup))
                     {
                         AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Không xác minh được ca bệnh đã duyệt ('Bỏ duyệt') trên màn hình chính eHospital. Vui lòng duyệt ca bệnh trước khi ký số.");
                         return;
                     }
                     Log("Phát hiện cửa sổ Xem phiếu đang mở (đã xác nhận Duyệt) → Tiến hành " + modeLabel + ".");
-                    bool popupOk = PerformSignInPopup(popupCandidate, mainHisCandidate, btnKhoa.Hwnd, lblKhoaHwnd, pid, signAndPrint, false, keepPopupOpen, new HashSet<IntPtr>());
+                    bool popupOk = PerformSignInPopup(popupCandidate, mainHisForPopup, mainBtnForPopup, mainLblForPopup, pid, signAndPrint, false, keepPopupOpen, new HashSet<IntPtr>());
                     if (popupOk && !keepPopupOpen)
-                        ReturnToListTabWithoutClosingCase(mainHisCandidate, pid, initialControls);
+                        ReturnToListTabWithoutClosingCase(mainHisForPopup, pid, null);
                     return;
                 }
-                if (mainHisCandidate != IntPtr.Zero)
+                if (visibleMainCount == 1 && mainHisCandidate != IntPtr.Zero && btnKhoaCandidate != null)
                 {
                     rootHwnd = mainHisCandidate;
+                    initialControls = mainCandidateControls;
+                    btnKhoa = btnKhoaCandidate;
                 }
             }
 
@@ -255,7 +276,7 @@ namespace HisHotkey
             CloseAllBubbleForms(pid, rootHwnd);
             Thread.Sleep(fastMode ? 40 : 80);
 
-            HisControlInfo btnXem = FindViewButton(initialControls);
+            HisControlInfo btnXem = FindViewButton(initialControls, true);
             HisControlInfo lblNguoiKhoa = FindControlByName(initialControls, "lbTenNguoiKhoa");
             HisControlInfo dateEntry = FindApprovalDateEntry(initialControls);
             HisControlInfo execDateEntry = FindChildDateEntryByParentName(initialControls, "datNgayTHien");
@@ -384,7 +405,7 @@ namespace HisHotkey
                 if (xemHwnd == IntPtr.Zero || !Win32Interop.IsWindowEnabled(xemHwnd))
                 {
                     List<HisControlInfo> refreshed = Win32Interop.ScanWindowControls(rootHwnd, pid);
-                    btnXem = FindViewButton(refreshed);
+                    btnXem = FindViewButton(refreshed, true);
                     if (btnXem != null) xemHwnd = btnXem.Hwnd;
                 }
                 if (xemHwnd != IntPtr.Zero && Win32Interop.IsWindowEnabled(xemHwnd))
@@ -1039,11 +1060,11 @@ namespace HisHotkey
             Log("Đang tìm nút '" + targetLabel + "'...");
 
             // Resolve approval handles ONCE so repeated pre-sign checks take <1ms (zero full-window rescans!)
-            if (mainHwnd != IntPtr.Zero && (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd)))
+            if (mainHwnd != IntPtr.Zero && (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd) || !Win32Interop.IsWindowVisible(btnKhoaHwnd)))
             {
                 List<HisControlInfo> mainCs = Win32Interop.ScanWindowControls(mainHwnd, pid);
-                HisControlInfo bk = FindApproveButton(mainCs);
-                HisControlInfo lb = FindControlByName(mainCs, "lbTenNguoiKhoa");
+                HisControlInfo bk = FindApproveButton(mainCs, true);
+                HisControlInfo lb = FindControlByName(mainCs, "lbTenNguoiKhoa", true);
                 btnKhoaHwnd = (bk != null) ? bk.Hwnd : IntPtr.Zero;
                 lblNguoiKhoaHwnd = (lb != null) ? lb.Hwnd : IntPtr.Zero;
             }
@@ -1078,6 +1099,14 @@ namespace HisHotkey
                 {
                     if (targetBtn.Enabled)
                     {
+                        // Settle BEFORE the hard pre-sign gate so there is zero gap between check and click
+                        Thread.Sleep(120);
+                        if (!Win32Interop.IsWindow(popupHwnd) || !Win32Interop.IsWindow(targetBtn.Hwnd) || !Win32Interop.IsWindowEnabled(targetBtn.Hwnd))
+                        {
+                            Thread.Sleep(pollMs);
+                            waitMs += pollMs;
+                            continue;
+                        }
                         // Hard Pre-Sign Gate: ensure main HIS window is strictly approved right before clicking Sign!
                         if (mainHwnd == IntPtr.Zero || !VerifyMainWindowStrictlyApproved(mainHwnd, pid, btnKhoaHwnd, lblNguoiKhoaHwnd))
                         {
@@ -1085,7 +1114,6 @@ namespace HisHotkey
                             AlertError("Chưa duyệt ca bệnh (Dừng ký số)", "Đã chặn thao tác ký số vì ca bệnh chưa được duyệt trên màn hình chính eHospital.");
                             return false;
                         }
-                        Thread.Sleep(120);
                         Log("Bấm '" + targetLabel + "'...");
                         Win32Interop.ClickControlAsync(targetBtn.Hwnd);
                         clicked = true;
@@ -1442,6 +1470,7 @@ namespace HisHotkey
 
                     CachedWindowControls cached = null;
                     bool cacheValid = false;
+                    bool skipHiddenOrNonCls = false;
                     lock (_comboLock)
                     {
                         if (_windowCache.TryGetValue(w, out cached))
@@ -1465,8 +1494,36 @@ namespace HisHotkey
                                  (cached.KetLuanRich != IntPtr.Zero && !Win32Interop.IsWindowVisible(cached.KetLuanRich))) &&
                                 unchecked(Environment.TickCount - cached.LastPartialStatusRescanTick) >= 3000;
                             if (hasCaseIdCtrl && hasApproveCtrl && hasPrimaryFeatureCtrl && statusHandlesAlive && !statusNeedsRescan)
+                            {
                                 cacheValid = true;
+                            }
+                            else if (cached.ApproveBtn != IntPtr.Zero &&
+                                     Win32Interop.IsWindow(cached.ApproveBtn) &&
+                                     !Win32Interop.IsWindowVisible(cached.ApproveBtn))
+                            {
+                                // Doctor is on DANH SÁCH while case tab remains open in background: throttle re-scans to 2000ms
+                                if (unchecked(Environment.TickCount - cached.LastHiddenRescanTick) < 2000)
+                                    skipHiddenOrNonCls = true;
+                                else
+                                    cached.LastHiddenRescanTick = Environment.TickCount;
+                            }
                         }
+                        else
+                        {
+                            int lastNonCls;
+                            if (_nonClsBackoffTicks.TryGetValue(w, out lastNonCls) &&
+                                unchecked(Environment.TickCount - lastNonCls) < 2000)
+                            {
+                                skipHiddenOrNonCls = true;
+                            }
+                        }
+                    }
+
+                    if (skipHiddenOrNonCls)
+                    {
+                        if (cached != null)
+                            totalHisWindows++;
+                        continue;
                     }
 
                     if (!cacheValid)
@@ -1478,10 +1535,22 @@ namespace HisHotkey
                         HisControlInfo cboFound = FindDeviceCombo(controls);
                         HisControlInfo btnKhoaFound = FindApproveButton(controls);
                         if (btnKhoaFound == null && cboFound == null)
+                        {
+                            lock (_comboLock)
+                            {
+                                _nonClsBackoffTicks[w] = Environment.TickCount;
+                            }
                             continue;
+                        }
+
+                        lock (_comboLock)
+                        {
+                            _nonClsBackoffTicks.Remove(w);
+                        }
 
                         cached = new CachedWindowControls();
                         cached.LastPartialStatusRescanTick = Environment.TickCount;
+                        cached.LastHiddenRescanTick = Environment.TickCount;
                         cached.DeviceCombo = (cboFound != null) ? cboFound.Hwnd : IntPtr.Zero;
                         HisControlInfo entFound = FindControlByName(controls, "Entry");
                         cached.PatientEntry = (entFound != null) ? entFound.Hwnd : IntPtr.Zero;
@@ -1746,6 +1815,15 @@ namespace HisHotkey
                     _windowCache.Remove(staleWins[i]);
                     _statusStates.Remove(staleWins[i]);
                 }
+
+                List<IntPtr> staleNonCls = new List<IntPtr>();
+                foreach (IntPtr w in _nonClsBackoffTicks.Keys)
+                {
+                    if (!seenWindows.Contains(w) && !Win32Interop.IsWindow(w))
+                        staleNonCls.Add(w);
+                }
+                for (int i = 0; i < staleNonCls.Count; i++)
+                    _nonClsBackoffTicks.Remove(staleNonCls[i]);
             }
 
             if (totalHisWindows != _lastWindowCount)
@@ -1852,6 +1930,11 @@ namespace HisHotkey
 
         public static HisControlInfo FindControlByName(List<HisControlInfo> controls, string name)
         {
+            return FindControlByName(controls, name, false);
+        }
+
+        public static HisControlInfo FindControlByName(List<HisControlInfo> controls, string name, bool requireVisible)
+        {
             HisControlInfo hiddenFallback = null;
             for (int i = 0; i < controls.Count; i++)
             {
@@ -1859,11 +1942,11 @@ namespace HisHotkey
                 {
                     if (controls[i].Visible)
                         return controls[i];
-                    if (hiddenFallback == null)
+                    if (!requireVisible && hiddenFallback == null)
                         hiddenFallback = controls[i];
                 }
             }
-            return hiddenFallback;
+            return requireVisible ? null : hiddenFallback;
         }
 
         public static HisControlInfo FindSaveButton(List<HisControlInfo> controls)
@@ -1890,13 +1973,19 @@ namespace HisHotkey
 
         public static HisControlInfo FindApproveButton(List<HisControlInfo> controls)
         {
-            HisControlInfo byName = FindControlByName(controls, "LOGT_btnKhoa");
+            return FindApproveButton(controls, false);
+        }
+
+        public static HisControlInfo FindApproveButton(List<HisControlInfo> controls, bool requireVisible)
+        {
+            HisControlInfo byName = FindControlByName(controls, "LOGT_btnKhoa", requireVisible);
             if (byName != null) return byName;
 
             HisControlInfo hiddenFallback = null;
             for (int i = 0; i < controls.Count; i++)
             {
                 HisControlInfo c = controls[i];
+                if (requireVisible && !c.Visible) continue;
                 if (c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     string t = (c.Text ?? "").Trim();
@@ -1904,33 +1993,39 @@ namespace HisHotkey
                         IsUnapproveText(t))
                     {
                         if (c.Visible) return c;
-                        if (hiddenFallback == null) hiddenFallback = c;
+                        if (!requireVisible && hiddenFallback == null) hiddenFallback = c;
                     }
                 }
             }
-            return hiddenFallback;
+            return requireVisible ? null : hiddenFallback;
         }
 
         public static HisControlInfo FindViewButton(List<HisControlInfo> controls)
         {
-            HisControlInfo byName = FindControlByName(controls, "btnXem");
+            return FindViewButton(controls, false);
+        }
+
+        public static HisControlInfo FindViewButton(List<HisControlInfo> controls, bool requireVisible)
+        {
+            HisControlInfo byName = FindControlByName(controls, "btnXem", requireVisible);
             if (byName != null) return byName;
 
             HisControlInfo hiddenFallback = null;
             for (int i = 0; i < controls.Count; i++)
             {
                 HisControlInfo c = controls[i];
+                if (requireVisible && !c.Visible) continue;
                 if (c.ClassName.IndexOf("BUTTON", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     string t = (c.Text ?? "").Trim();
                     if (string.Equals(t, "Xem phiếu", StringComparison.OrdinalIgnoreCase))
                     {
                         if (c.Visible) return c;
-                        if (hiddenFallback == null) hiddenFallback = c;
+                        if (!requireVisible && hiddenFallback == null) hiddenFallback = c;
                     }
                 }
             }
-            return hiddenFallback;
+            return requireVisible ? null : hiddenFallback;
         }
 
         public static HisControlInfo FindApprovalDateEntry(List<HisControlInfo> controls)
@@ -2150,12 +2245,37 @@ namespace HisHotkey
             if (popupHwnd == IntPtr.Zero || !Win32Interop.IsWindowResponsive(popupHwnd, 120))
                 return false;
 
+            long myGen;
+            lock (_uiaLock)
+            {
+                if (_uiaInFlightActive)
+                {
+                    // Auto-recover if the stuck popup window has already closed
+                    if (_uiaInFlightHwnd == IntPtr.Zero || !Win32Interop.IsWindow(_uiaInFlightHwnd))
+                    {
+                        _uiaInFlightActive = false;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                myGen = ++_uiaInFlightGen;
+                _uiaInFlightActive = true;
+                _uiaInFlightHwnd = popupHwnd;
+            }
+
+            UiaCancelFlag cancelFlag = new UiaCancelFlag();
+            bool taskStarted = false;
             try
             {
                 Task<bool> uiaTask = Task.Run(delegate()
                 {
                     try
                     {
+                        if (cancelFlag.Cancelled || !Win32Interop.IsWindow(popupHwnd))
+                            return false;
+
                         AutomationElement root = AutomationElement.FromHandle(popupHwnd);
                         if (root == null) return false;
                         OrCondition btnCond = new OrCondition(
@@ -2164,6 +2284,9 @@ namespace HisHotkey
                         AutomationElementCollection all = root.FindAll(TreeScope.Descendants, btnCond);
                         for (int i = 0; i < all.Count; i++)
                         {
+                            if (cancelFlag.Cancelled || !Win32Interop.IsWindow(popupHwnd))
+                                return false;
+
                             AutomationElement el = all[i];
                             string name = (el.Current.Name ?? "").Trim();
                             bool match = signAndPrint
@@ -2175,6 +2298,8 @@ namespace HisHotkey
                             object patternObj;
                             if (el.TryGetCurrentPattern(InvokePattern.Pattern, out patternObj))
                             {
+                                if (cancelFlag.Cancelled || !Win32Interop.IsWindow(popupHwnd))
+                                    return false;
                                 ((InvokePattern)patternObj).Invoke();
                                 return true;
                             }
@@ -2184,6 +2309,8 @@ namespace HisHotkey
                                 System.Windows.Rect rect = el.Current.BoundingRectangle;
                                 if (!rect.IsEmpty && rect.Width > 0 && rect.Height > 0)
                                 {
+                                    if (cancelFlag.Cancelled || !Win32Interop.IsWindow(popupHwnd))
+                                        return false;
                                     int cx = (int)(rect.Left + rect.Width / 2);
                                     int cy = (int)(rect.Top + rect.Height / 2);
                                     Win32Interop.PhysicalClickScreenPoint(cx, cy);
@@ -2195,14 +2322,34 @@ namespace HisHotkey
                     catch
                     {
                     }
+                    finally
+                    {
+                        lock (_uiaLock)
+                        {
+                            if (_uiaInFlightGen == myGen)
+                                _uiaInFlightActive = false;
+                        }
+                    }
                     return false;
                 });
+                taskStarted = true;
 
                 if (uiaTask.Wait(1500))
                     return uiaTask.Result;
+
+                cancelFlag.Cancelled = true;
             }
             catch
             {
+                cancelFlag.Cancelled = true;
+                if (!taskStarted)
+                {
+                    lock (_uiaLock)
+                    {
+                        if (_uiaInFlightGen == myGen)
+                            _uiaInFlightActive = false;
+                    }
+                }
             }
             return false;
         }
@@ -2335,11 +2482,25 @@ namespace HisHotkey
             return Win32Interop.TrySetApprovalDateTime(dateEntry.Hwnd, targetDt, hasSeconds, focusAfterHwnd, out oldVal, out newVal);
         }
 
-        public static bool IsNormalConclusionText(string conclusionText)
+        private static bool IsSingleClauseNormal(string clauseNorm)
         {
-            string norm = HisQuickHistory.ModalityClassifier.NormalizeText(conclusionText);
-            if (string.IsNullOrEmpty(norm) || norm.Length < 3)
+            if (string.IsNullOrEmpty(clauseNorm))
                 return true;
+
+            string[] adverseIndicators = new string[] {
+                "nhung",
+                "ngoai tru",
+                "kem theo",
+                "theo doi",
+                "nghi ngo",
+                "nghi ",
+                "khong loai tru"
+            };
+            for (int i = 0; i < adverseIndicators.Length; i++)
+            {
+                if (clauseNorm.IndexOf(adverseIndicators[i], StringComparison.Ordinal) >= 0)
+                    return false;
+            }
 
             string[] normalPhrases = new string[] {
                 "chua ghi nhan bat thuong",
@@ -2351,22 +2512,102 @@ namespace HisHotkey
             };
             for (int i = 0; i < normalPhrases.Length; i++)
             {
-                if (norm.IndexOf(normalPhrases[i], StringComparison.Ordinal) >= 0)
+                if (clauseNorm.IndexOf(normalPhrases[i], StringComparison.Ordinal) >= 0)
                     return true;
             }
 
             // Check "binh thuong" only when NOT negated by "khong " (e.g. "khong binh thuong")
             int idx = 0;
-            while (idx <= norm.Length - "binh thuong".Length)
+            while (idx <= clauseNorm.Length - "binh thuong".Length)
             {
-                int found = norm.IndexOf("binh thuong", idx, StringComparison.Ordinal);
+                int found = clauseNorm.IndexOf("binh thuong", idx, StringComparison.Ordinal);
                 if (found < 0) break;
-                bool negated = (found >= 6 && norm.Substring(found - 6, 6) == "khong ");
+                bool negated = (found >= 6 && clauseNorm.Substring(found - 6, 6) == "khong ");
                 if (!negated)
                     return true;
                 idx = found + 1;
             }
             return false;
+        }
+
+        private static string StripLeadingListPrefix(string rawClause)
+        {
+            if (string.IsNullOrEmpty(rawClause)) return "";
+            string s = rawClause.Trim();
+            while (s.Length > 0 && (s[0] == '-' || s[0] == '+' || s[0] == '*' || s[0] == '•'))
+            {
+                s = s.Substring(1).TrimStart();
+            }
+            // Strip leading numbered prefix such as "1." / "2)" / "10 -"
+            int i = 0;
+            while (i < s.Length && char.IsDigit(s[i])) i++;
+            if (i > 0 && i < s.Length && (s[i] == '.' || s[i] == ')' || s[i] == ':'))
+            {
+                s = s.Substring(i + 1).TrimStart();
+            }
+            return s;
+        }
+
+        public static bool IsNormalConclusionText(string conclusionText)
+        {
+            if (string.IsNullOrEmpty(conclusionText))
+                return true;
+
+            string trimmed = conclusionText.Trim();
+            if (trimmed.Length < 3)
+                return true;
+
+            // Split into clauses on CR, LF, ';', and '.' (preserving decimal dots like 1.5cm)
+            List<string> rawClauses = new List<string>();
+            int start = 0;
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char ch = trimmed[i];
+                bool isSplit = (ch == '\r' || ch == '\n' || ch == ';');
+                if (!isSplit && ch == '.')
+                {
+                    bool decimalDot = (i > 0 && i + 1 < trimmed.Length && char.IsDigit(trimmed[i - 1]) && char.IsDigit(trimmed[i + 1]));
+                    if (!decimalDot)
+                        isSplit = true;
+                }
+                if (isSplit)
+                {
+                    if (i > start)
+                        rawClauses.Add(trimmed.Substring(start, i - start));
+                    start = i + 1;
+                }
+            }
+            if (start < trimmed.Length)
+                rawClauses.Add(trimmed.Substring(start));
+
+            int meaningfulCount = 0;
+            for (int i = 0; i < rawClauses.Count; i++)
+            {
+                string stripped = StripLeadingListPrefix(rawClauses[i]);
+                string clauseNorm = HisQuickHistory.ModalityClassifier.NormalizeText(stripped);
+                if (clauseNorm.StartsWith("ket luan:", StringComparison.Ordinal))
+                    clauseNorm = clauseNorm.Substring("ket luan:".Length).Trim();
+                else if (clauseNorm.StartsWith("ket luan ", StringComparison.Ordinal))
+                    clauseNorm = clauseNorm.Substring("ket luan ".Length).Trim();
+                else if (clauseNorm.StartsWith("kl:", StringComparison.Ordinal))
+                    clauseNorm = clauseNorm.Substring("kl:".Length).Trim();
+                else if (clauseNorm.StartsWith("kl ", StringComparison.Ordinal))
+                    clauseNorm = clauseNorm.Substring("kl ".Length).Trim();
+
+                if (string.IsNullOrEmpty(clauseNorm) || clauseNorm.Length < 3 ||
+                    clauseNorm == "ket luan" || clauseNorm == "kl")
+                {
+                    continue;
+                }
+
+                meaningfulCount++;
+                if (!IsSingleClauseNormal(clauseNorm))
+                    return false;
+            }
+
+            if (meaningfulCount == 0)
+                return true;
+            return true;
         }
 
         public static bool ShouldAutoMarkSuspected(string conclusionText, string currentRadioStatus)
@@ -2609,51 +2850,95 @@ namespace HisHotkey
             return IsUnapproveText(btn);
         }
 
-        private static bool FindMainHisApprovalHandles(int pid, IntPtr excludeHwnd, out IntPtr mainHwnd, out IntPtr btnKhoaHwnd, out IntPtr lblNguoiKhoaHwnd)
+        public static bool FindMainHisApprovalHandles(int pid, IntPtr excludeHwnd, out IntPtr mainHwnd, out IntPtr btnKhoaHwnd, out IntPtr lblNguoiKhoaHwnd)
         {
             mainHwnd = IntPtr.Zero;
             btnKhoaHwnd = IntPtr.Zero;
             lblNguoiKhoaHwnd = IntPtr.Zero;
 
-            for (int attempt = 0; attempt < 2; attempt++)
+            // Lock strictly to GW_OWNER root window when available (prevents cross-window verification leaks in multi-window PIDs)
+            IntPtr ownerRoot = Win32Interop.GetOwnerRootWindow(excludeHwnd);
+            if (ownerRoot != IntPtr.Zero &&
+                ownerRoot != excludeHwnd &&
+                Win32Interop.IsWindow(ownerRoot) &&
+                Win32Interop.GetWindowPid(ownerRoot) == pid)
             {
-                if (attempt > 0) Thread.Sleep(60);
-                List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
-                for (int i = 0; i < topWins.Count; i++)
+                for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    IntPtr w = topWins[i];
-                    if (w == excludeHwnd) continue;
-                    List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid);
-                    HisControlInfo bk = FindApproveButton(cs);
+                    if (attempt > 0) Thread.Sleep(60);
+                    List<HisControlInfo> cs = Win32Interop.ScanWindowControls(ownerRoot, pid);
+                    HisControlInfo bk = FindApproveButton(cs, true);
                     if (bk != null)
                     {
-                        HisControlInfo lb = FindControlByName(cs, "lbTenNguoiKhoa");
-                        mainHwnd = w;
+                        HisControlInfo lb = FindControlByName(cs, "lbTenNguoiKhoa", true);
+                        mainHwnd = ownerRoot;
                         btnKhoaHwnd = bk.Hwnd;
                         lblNguoiKhoaHwnd = (lb != null) ? lb.Hwnd : IntPtr.Zero;
                         return true;
                     }
                 }
+                // Owner exists but has no visible approval button -> fail closed!
+                return false;
+            }
+
+            // No GW_OWNER: allow match ONLY when there is a single unambiguous visible main window in this PID
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                if (attempt > 0) Thread.Sleep(60);
+                List<IntPtr> topWins = Win32Interop.GetTopLevelWindowsForPid(pid);
+                int matchCount = 0;
+                IntPtr matchedMain = IntPtr.Zero;
+                IntPtr matchedBtn = IntPtr.Zero;
+                IntPtr matchedLbl = IntPtr.Zero;
+                for (int i = 0; i < topWins.Count; i++)
+                {
+                    IntPtr w = topWins[i];
+                    if (w == excludeHwnd) continue;
+                    List<HisControlInfo> cs = Win32Interop.ScanWindowControls(w, pid);
+                    HisControlInfo bk = FindApproveButton(cs, true);
+                    if (bk != null)
+                    {
+                        matchCount++;
+                        if (matchCount > 1)
+                            return false; // Ambiguous across multiple main windows -> fail closed!
+                        HisControlInfo lb = FindControlByName(cs, "lbTenNguoiKhoa", true);
+                        matchedMain = w;
+                        matchedBtn = bk.Hwnd;
+                        matchedLbl = (lb != null) ? lb.Hwnd : IntPtr.Zero;
+                    }
+                }
+                if (matchCount == 1)
+                {
+                    mainHwnd = matchedMain;
+                    btnKhoaHwnd = matchedBtn;
+                    lblNguoiKhoaHwnd = matchedLbl;
+                    return true;
+                }
             }
             return false;
         }
 
-        private static bool VerifyMainWindowStrictlyApproved(IntPtr mainHwnd, int pid, IntPtr btnKhoaHwnd, IntPtr lblNguoiKhoaHwnd)
+        public static bool VerifyMainWindowStrictlyApproved(IntPtr mainHwnd, int pid, IntPtr btnKhoaHwnd, IntPtr lblNguoiKhoaHwnd)
         {
             if (mainHwnd == IntPtr.Zero || !Win32Interop.IsWindow(mainHwnd))
                 return false;
 
-            if (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd))
+            if (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd) || !Win32Interop.IsWindowVisible(btnKhoaHwnd))
             {
                 List<HisControlInfo> cs = Win32Interop.ScanWindowControls(mainHwnd, pid);
-                HisControlInfo bk = FindApproveButton(cs);
-                HisControlInfo lb = FindControlByName(cs, "lbTenNguoiKhoa");
+                HisControlInfo bk = FindApproveButton(cs, true);
+                HisControlInfo lb = FindControlByName(cs, "lbTenNguoiKhoa", true);
                 btnKhoaHwnd = (bk != null) ? bk.Hwnd : IntPtr.Zero;
                 lblNguoiKhoaHwnd = (lb != null) ? lb.Hwnd : IntPtr.Zero;
             }
 
-            string btnText = (btnKhoaHwnd != IntPtr.Zero) ? (Win32Interop.GetWindowTextFast(btnKhoaHwnd) ?? "").Trim() : "";
-            string approverText = (lblNguoiKhoaHwnd != IntPtr.Zero && Win32Interop.IsWindow(lblNguoiKhoaHwnd)) ? (Win32Interop.GetWindowTextFast(lblNguoiKhoaHwnd) ?? "").Trim() : "";
+            if (btnKhoaHwnd == IntPtr.Zero || !Win32Interop.IsWindow(btnKhoaHwnd) || !Win32Interop.IsWindowVisible(btnKhoaHwnd))
+                return false;
+
+            string btnText = (Win32Interop.GetWindowTextFast(btnKhoaHwnd) ?? "").Trim();
+            string approverText = (lblNguoiKhoaHwnd != IntPtr.Zero && Win32Interop.IsWindow(lblNguoiKhoaHwnd) && Win32Interop.IsWindowVisible(lblNguoiKhoaHwnd))
+                ? (Win32Interop.GetWindowTextFast(lblNguoiKhoaHwnd) ?? "").Trim()
+                : "";
             return IsStrictlyApprovedState(btnText, approverText);
         }
 

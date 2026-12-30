@@ -363,27 +363,48 @@ namespace HisHotkey
             }
         }
 
+        public static bool IsAllowedDownloadUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return false;
+            return url.Trim().StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsValidSha256Hex(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length != 64)
+                return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!isHex) return false;
+            }
+            return true;
+        }
+
         public static bool VerifyStagedFile(string exePath, string expectedSha256)
         {
             if (!IsValidWindowsPeFile(exePath))
                 return false;
 
-            if (!string.IsNullOrWhiteSpace(expectedSha256))
+            if (string.IsNullOrWhiteSpace(expectedSha256))
+                return false;
+
+            try
             {
-                try
-                {
-                    string expected = expectedSha256.Trim();
-                    if (expected.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-                        expected = expected.Substring("sha256:".Length).Trim();
-                    string actual = ComputeFileSha256(exePath);
-                    return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
-                }
-                catch
-                {
+                string expected = expectedSha256.Trim();
+                if (expected.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                    expected = expected.Substring("sha256:".Length).Trim();
+                if (!IsValidSha256Hex(expected))
                     return false;
-                }
+                string actual = ComputeFileSha256(exePath);
+                return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
             }
-            return true;
+            catch
+            {
+                return false;
+            }
         }
 
         public static bool ApplyStagedFileSwap(string targetExePath, string stagedExePath, string expectedSha256, out string error)
@@ -694,9 +715,17 @@ namespace HisHotkey
                     isDnsFailure = true;
                 if (wex.Status == WebExceptionStatus.Timeout)
                     isTimeout = true;
-                HttpWebResponse httpResp = wex.Response as HttpWebResponse;
-                if (httpResp != null && httpResp.StatusCode == HttpStatusCode.NotFound)
-                    isHttp404 = true;
+                try
+                {
+                    using (HttpWebResponse httpResp = wex.Response as HttpWebResponse)
+                    {
+                        if (httpResp != null && httpResp.StatusCode == HttpStatusCode.NotFound)
+                            isHttp404 = true;
+                    }
+                    if (wex.Response != null)
+                        wex.Response.Close();
+                }
+                catch { }
             }
             catch (Exception ex)
             {
@@ -717,9 +746,17 @@ namespace HisHotkey
                     {
                         if (wexRetry.Status == WebExceptionStatus.NameResolutionFailure)
                             isDnsFailure = true;
-                        HttpWebResponse httpRetry = wexRetry.Response as HttpWebResponse;
-                        if (httpRetry != null && httpRetry.StatusCode == HttpStatusCode.NotFound)
-                            isHttp404 = true;
+                        try
+                        {
+                            using (HttpWebResponse httpRetry = wexRetry.Response as HttpWebResponse)
+                            {
+                                if (httpRetry != null && httpRetry.StatusCode == HttpStatusCode.NotFound)
+                                    isHttp404 = true;
+                            }
+                            if (wexRetry.Response != null)
+                                wexRetry.Response.Close();
+                        }
+                        catch { }
                     }
                     catch { }
                 }
@@ -801,15 +838,28 @@ namespace HisHotkey
                 }
             }
 
-            if (!manifest.downloadUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
-                !manifest.downloadUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            if (!IsAllowedDownloadUrl(manifest.downloadUrl))
             {
                 if (userInitiated)
                 {
                     NotifyCheckCompleted(new UpdateCheckResult
                     {
                         Success = false,
-                        Message = "URL tải bản cập nhật không hợp lệ."
+                        Message = "URL tải bản cập nhật không hợp lệ (chỉ chấp nhận HTTPS)."
+                    });
+                }
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(manifest.sha256))
+            {
+                Log("Từ chối bản cập nhật v" + cleanLatest + " vì thiếu mã kiểm tra SHA-256.");
+                if (userInitiated)
+                {
+                    NotifyCheckCompleted(new UpdateCheckResult
+                    {
+                        Success = false,
+                        Message = "Bản cập nhật thiếu mã kiểm tra SHA-256 nên đã bị từ chối vì lý do an toàn."
                     });
                 }
                 return;
@@ -829,6 +879,7 @@ namespace HisHotkey
                 }
                 catch (WebException wexDl)
                 {
+                    try { if (wexDl.Response != null) wexDl.Response.Close(); } catch { }
                     if (wexDl.Status == WebExceptionStatus.Timeout && !_disposed)
                     {
                         Thread.Sleep(500);

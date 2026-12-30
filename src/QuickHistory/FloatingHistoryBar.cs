@@ -22,7 +22,9 @@ namespace HisQuickHistory
         private string _tooltipHint = "";
         private ModalityGroup _modality = ModalityGroup.SieuAmKhac;
         private int _primaryCount = 0;
+        private int _relatedCount = 0;
         private int _allCount = 0;
+        private readonly Font _modeFont = new Font("Segoe UI", 7.75F, FontStyle.Bold);
         private bool _isLoading = false;
         private bool _overlayOpen = false;
         private bool _dropdownOpen = false;
@@ -259,6 +261,7 @@ namespace HisQuickHistory
             if (_hasState &&
                 _modality == mod &&
                 _primaryCount == primaryCount &&
+                _relatedCount == relatedCount &&
                 _allCount == allCount &&
                 _isLoading == isLoading &&
                 _overlayOpen == overlayOpen &&
@@ -272,6 +275,7 @@ namespace HisQuickHistory
 
             _modality = mod;
             _primaryCount = primaryCount;
+            _relatedCount = relatedCount;
             _allCount = allCount;
             _isLoading = isLoading;
             _overlayOpen = overlayOpen;
@@ -483,16 +487,13 @@ namespace HisQuickHistory
             Color modeColor = (_config.DisplayMode == HistoryDisplayMode.AlwaysOpen)
                 ? Color.FromArgb(5, 150, 105)
                 : Color.FromArgb(71, 85, 105);
-            using (Font smFont = new Font("Segoe UI", 7.75F, FontStyle.Bold))
-            {
-                TextRenderer.DrawText(
-                    g,
-                    modeTxt,
-                    smFont,
-                    _modeRect,
-                    modeColor,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
-            }
+            TextRenderer.DrawText(
+                g,
+                modeTxt,
+                _modeFont,
+                _modeRect,
+                modeColor,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix);
 
             // Dividers & border
             int divPad = S(3);
@@ -514,6 +515,7 @@ namespace HisQuickHistory
                 _menuDismissTimer.Stop();
                 _menuDismissTimer.Dispose();
                 _menu.Dispose();
+                _modeFont.Dispose();
             }
             base.Dispose(disposing);
         }

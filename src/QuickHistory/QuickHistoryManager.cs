@@ -761,14 +761,23 @@ namespace HisQuickHistory
 
         private void HandleOpenDetailRequested(CdhaRecord rec)
         {
-            if (_activeCtx == null || rec == null) return;
+            if (_disposed || _activeCtx == null || rec == null) return;
+            CancellationToken lifeCt;
+            try
+            {
+                lifeCt = _lifetimeCts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
             ActiveCaseContext snapshot = _activeCtx;
             AppendLog("Đang mở chi tiết mô tả (RPT09): " + rec.ServiceName + "...");
             Task.Run(async delegate
             {
                 try
                 {
-                    await _service.OpenFullDetailReportAsync(snapshot, rec, _lifetimeCts.Token).ConfigureAwait(false);
+                    await _service.OpenFullDetailReportAsync(snapshot, rec, lifeCt).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -818,14 +827,21 @@ namespace HisQuickHistory
         private void TrackerLoop()
         {
             DateTime lastPruneUtc = DateTime.UtcNow;
+            DateTime lastCachePruneUtc = DateTime.UtcNow;
             while (_trackerRunning && !_disposed)
             {
                 try
                 {
-                    if ((DateTime.UtcNow - lastPruneUtc).TotalSeconds >= 10.0)
+                    DateTime nowUtc = DateTime.UtcNow;
+                    if ((nowUtc - lastPruneUtc).TotalSeconds >= 10.0)
                     {
-                        lastPruneUtc = DateTime.UtcNow;
+                        lastPruneUtc = nowUtc;
                         Win32Helper.PruneDeadProcesses();
+                    }
+                    if ((nowUtc - lastCachePruneUtc).TotalSeconds >= 60.0)
+                    {
+                        lastCachePruneUtc = nowUtc;
+                        _service.PruneExpiredCache();
                     }
 
                     TrackerSnapshot snap = BuildTrackerSnapshot();
@@ -1372,6 +1388,7 @@ namespace HisQuickHistory
             {
                 try { _trackerThread.Join(500); } catch { }
             }
+            try { _lifetimeCts.Dispose(); } catch { }
             try { _trackerStopEvent.Dispose(); } catch { }
             _debounceTimer.Stop();
             _debounceTimer.Dispose();

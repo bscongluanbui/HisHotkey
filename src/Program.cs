@@ -12,6 +12,49 @@ namespace HisHotkey
     {
         private const string MutexName = "Local\\HisHotkey_SingleInstance_eHospital";
 
+        private const int MaxCrashLogBytes = 256 * 1024;
+        private static readonly object _crashLogLock = new object();
+
+        public static void WriteCrashLog(string logPath, string source, Exception ex)
+        {
+            if (string.IsNullOrEmpty(logPath)) return;
+            lock (_crashLogLock)
+            {
+                try
+                {
+                    string dir = Path.GetDirectoryName(logPath);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                        Directory.CreateDirectory(dir);
+
+                    string entry = "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] v" +
+                                   AutoUpdateManager.CurrentVersionString + " [" + (source ?? "Unknown") + "] " +
+                                   (ex != null ? ex.ToString() : "(no exception details)") +
+                                   Environment.NewLine + Environment.NewLine;
+
+                    bool truncate = false;
+                    if (File.Exists(logPath))
+                    {
+                        FileInfo fi = new FileInfo(logPath);
+                        if (fi.Length + entry.Length > MaxCrashLogBytes)
+                            truncate = true;
+                    }
+
+                    if (truncate)
+                    {
+                        string content = "[Truncated > 256KB]" + Environment.NewLine + entry;
+                        File.WriteAllText(logPath, content, new UTF8Encoding(false));
+                    }
+                    else
+                    {
+                        File.AppendAllText(logPath, entry, new UTF8Encoding(false));
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
         [DllImport("kernel32.dll")]
         private static extern bool AttachConsole(int dwProcessId);
 
@@ -103,17 +146,19 @@ namespace HisHotkey
                 AutoUpdateManager.CleanupOldBackupExeAsync();
 
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                Application.ThreadException += delegate
+                Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e)
                 {
                     try { WindowCloakManager.UninstallHook(); } catch { }
                     try { Win32Interop.CleanupRemoteBuffers(); } catch { }
                     try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+                    WriteCrashLog(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "crash.log"), "ThreadException", e != null ? e.Exception : null);
                 };
-                AppDomain.CurrentDomain.UnhandledException += delegate
+                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
                 {
                     try { WindowCloakManager.UninstallHook(); } catch { }
                     try { Win32Interop.CleanupRemoteBuffers(); } catch { }
                     try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+                    WriteCrashLog(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "crash.log"), "UnhandledException", e != null ? (e.ExceptionObject as Exception) : null);
                 };
                 AppDomain.CurrentDomain.ProcessExit += delegate
                 {
@@ -1202,12 +1247,16 @@ namespace HisHotkey
                     string goodSha = AutoUpdateManager.ComputeFileSha256(goodNew);
 
                     string e1, e2, e3;
-                    bool rejFake = !AutoUpdateManager.ApplyStagedFileSwap(targetExe, fakeHtml, "", out e1);
-                    bool rejBadSha = !AutoUpdateManager.ApplyStagedFileSwap(targetExe, goodNew, "0000000000000000", out e2);
+                    bool rejFake = !AutoUpdateManager.ApplyStagedFileSwap(targetExe, fakeHtml, goodSha, out e1);
+                    bool rejEmptySha = !AutoUpdateManager.VerifyStagedFile(goodNew, "") &&
+                                       !AutoUpdateManager.VerifyStagedFile(goodNew, "badhex");
+                    bool urlCheckOk = !AutoUpdateManager.IsAllowedDownloadUrl("http://example.com/HisHotkey.exe") &&
+                                      AutoUpdateManager.IsAllowedDownloadUrl("https://example.com/HisHotkey.exe");
+                    bool rejBadSha = !AutoUpdateManager.ApplyStagedFileSwap(targetExe, goodNew, "0000000000000000000000000000000000000000000000000000000000000000", out e2);
                     bool doSwap = AutoUpdateManager.ApplyStagedFileSwap(targetExe, goodNew, goodSha, out e3);
                     byte[] afterBytes = File.ReadAllBytes(targetExe);
                     bool backupExists = File.Exists(targetExe + ".old");
-                    swapOk = rejFake && rejBadSha && doSwap && backupExists && afterBytes.Length == 6000 && afterBytes[10] == 0x22;
+                    swapOk = rejFake && rejEmptySha && urlCheckOk && rejBadSha && doSwap && backupExists && afterBytes.Length == 6000 && afterBytes[10] == 0x22;
                 }
                 catch (Exception exUp)
                 {
@@ -1281,6 +1330,11 @@ namespace HisHotkey
                     !HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "Bệnh lý") &&
                     !HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I", "Nghi ngờ") &&
                     HisAutomationEngine.ShouldAutoMarkSuspected("Hình ảnh không bình thường vùng hạ sườn phải", "Bình thường") &&
+                    HisAutomationEngine.ShouldAutoMarkSuspected("Gan bình thường. Sỏi túi mật 10mm.", "Bình thường") &&
+                    HisAutomationEngine.ShouldAutoMarkSuspected("Thận trái bình thường. Thận phải ứ nước độ II.", "Bình thường") &&
+                    HisAutomationEngine.ShouldAutoMarkSuspected("Gan nhiễm mỡ độ I; thận hai bên bình thường", "Bình thường") &&
+                    HisAutomationEngine.ShouldAutoMarkSuspected("Gan bình thường nhưng túi mật có sỏi 1.5cm", "Bình thường") &&
+                    !HisAutomationEngine.ShouldAutoMarkSuspected("1. Gan bình thường.\r\n2. Thận hai bên chưa ghi nhận bất thường.", "Bình thường") &&
                     !HisAutomationEngine.ShouldAutoMarkSuspected("", "Bình thường");
                 report.AppendLine((test7bOk ? "[PASS]" : "[FAIL]") + " 7b. Auto 'Nghi ngờ' conclusion classifier");
                 if (!test7bOk) allPassed = false;
@@ -1387,7 +1441,478 @@ namespace HisHotkey
                 }
                 if (!test7dOk) allPassed = false;
 
+                // 8. Repo audit hardening tests
+                report.AppendLine("=== 8. REPO AUDIT HARDENING TESTS ===");
+
+                // 8a. IsHisProcessFast must not poison _hisPidCache with false + 64-bit wParam helper
+                bool test8aOk = false;
+                try
+                {
+                    Win32Interop.ClearPidCache();
+                    int nonHisPid = 0;
+                    System.Diagnostics.Process[] svcs = System.Diagnostics.Process.GetProcessesByName("explorer");
+                    if (svcs != null && svcs.Length > 0)
+                        nonHisPid = svcs[0].Id;
+                    else
+                        nonHisPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+
+                    bool fastRes = Win32Interop.IsHisProcessFast(nonHisPid);
+                    bool notPoisoned = !fastRes && !Win32Interop.HasPidCacheEntry(nonHisPid);
+                    bool msgOk = (KeyboardHook.ExtractMessageId(new IntPtr(0x0100)) == 0x0100) &&
+                                 (KeyboardHook.ExtractMessageId(new IntPtr(unchecked((long)0xFFFFFFFF00000104))) == 0x0104);
+                    test8aOk = notPoisoned && msgOk;
+                    Win32Interop.ClearPidCache();
+                }
+                catch (Exception ex8a)
+                {
+                    test8aOk = false;
+                    report.AppendLine("  8a error: " + ex8a.Message);
+                }
+                report.AppendLine((test8aOk ? "[PASS]" : "[FAIL]") + " 8a. IsHisProcessFast no-false-cache & 64-bit ExtractMessageId");
+                if (!test8aOk) allPassed = false;
+
+                // 8b. MSAA responsiveness guards safely handle zero/invalid HWNDs
+                bool test8bOk = false;
+                try
+                {
+                    int rc8; string gs8; bool ha8;
+                    HisQuickHistory.CdhaHistoryService.GetMsaaGridSignature(IntPtr.Zero, out rc8, out gs8, out ha8);
+                    test8bOk = (HisQuickHistory.Win32Helper.GetHisTabs(IntPtr.Zero).Count == 0) &&
+                               (HisQuickHistory.CdhaHistoryService.ReadLstCdhaViaMsaa(IntPtr.Zero, 1).Count == 0) &&
+                               (rc8 == -1);
+                }
+                catch (Exception ex8b)
+                {
+                    test8bOk = false;
+                    report.AppendLine("  8b error: " + ex8b.Message);
+                }
+                report.AppendLine((test8bOk ? "[PASS]" : "[FAIL]") + " 8b. MSAA responsiveness guards safe on invalid HWNDs");
+                if (!test8bOk) allPassed = false;
+
+                // 8c. CdhaHistoryService.PruneExpiredCache() TTL + MaxCacheEntries(64) cap
+                bool test8cOk = false;
+                try
+                {
+                    HisQuickHistory.CdhaHistoryService pruneSvc = new HisQuickHistory.CdhaHistoryService(new HisQuickHistory.HistoryConfig());
+                    List<HisQuickHistory.CdhaRecord> oneRec = new List<HisQuickHistory.CdhaRecord> { new HisQuickHistory.CdhaRecord { ServiceName = "SA bung" } };
+                    DateTime nowUtc = DateTime.UtcNow;
+                    pruneSvc.SeedCacheForTest("EXPIRED_FULL", nowUtc.AddMinutes(-10), oneRec);
+                    pruneSvc.SeedCacheForTest("EXPIRED_EMPTY", nowUtc.AddSeconds(-30), new List<HisQuickHistory.CdhaRecord>());
+                    pruneSvc.SeedCacheForTest("FRESH_KEEP", nowUtc, oneRec);
+                    int p1 = pruneSvc.PruneExpiredCache();
+                    List<HisQuickHistory.CdhaRecord> keptCheck;
+                    bool ttlOk = (p1 == 2) && pruneSvc.GetCacheCountForTest() == 1 && pruneSvc.TryGetCached("FRESH_KEEP", out keptCheck);
+
+                    for (int ci = 0; ci < 70; ci++)
+                        pruneSvc.SeedCacheForTest("BN_" + ci, nowUtc.AddSeconds(ci), oneRec);
+                    pruneSvc.PruneExpiredCache();
+                    bool capOk = (pruneSvc.GetCacheCountForTest() <= 64);
+                    test8cOk = ttlOk && capOk;
+                }
+                catch (Exception ex8c)
+                {
+                    test8cOk = false;
+                    report.AppendLine("  8c error: " + ex8c.Message);
+                }
+                report.AppendLine((test8cOk ? "[PASS]" : "[FAIL]") + " 8c. Cache TTL pruning & 64-entry cap");
+                if (!test8cOk) allPassed = false;
+
+                // 8d. Program.WriteCrashLog creation & 256KB truncation cap
+                bool test8dOk = false;
+                string tmpCrashDir = Path.Combine(Path.GetTempPath(), "HisHotkeyCrashTest_" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    Directory.CreateDirectory(tmpCrashDir);
+                    string crashPath = Path.Combine(tmpCrashDir, "crash.log");
+                    Program.WriteCrashLog(crashPath, "UnitTest", new InvalidOperationException("sample boom"));
+                    bool createdOk = File.Exists(crashPath) && File.ReadAllText(crashPath, Encoding.UTF8).IndexOf("sample boom", StringComparison.Ordinal) >= 0;
+
+                    File.WriteAllText(crashPath, new string('X', 270 * 1024), Encoding.UTF8);
+                    Program.WriteCrashLog(crashPath, "RotateTest", new InvalidOperationException("after rotate"));
+                    FileInfo fiAfter = new FileInfo(crashPath);
+                    string afterText = File.ReadAllText(crashPath, Encoding.UTF8);
+                    test8dOk = createdOk && fiAfter.Length < 4096 && afterText.IndexOf("[Truncated > 256KB]", StringComparison.Ordinal) >= 0 && afterText.IndexOf("after rotate", StringComparison.Ordinal) >= 0;
+                }
+                catch (Exception ex8d)
+                {
+                    test8dOk = false;
+                    report.AppendLine("  8d error: " + ex8d.Message);
+                }
+                finally
+                {
+                    try { if (Directory.Exists(tmpCrashDir)) Directory.Delete(tmpCrashDir, true); } catch { }
+                }
+                report.AppendLine((test8dOk ? "[PASS]" : "[FAIL]") + " 8d. Crash log write & 256KB truncation cap");
+                if (!test8dOk) allPassed = false;
+
+                // 8e. Cached GDI+ fonts stress render on Overlay + Dropdown + Bar
+                bool test8eOk = false;
+                try
+                {
+                    HisQuickHistory.HistoryConfig hCfg8 = new HisQuickHistory.HistoryConfig();
+                    HisQuickHistory.CdhaRecord sample8 = new HisQuickHistory.CdhaRecord
+                    {
+                        Modality = HisQuickHistory.ModalityGroup.SieuAmKhac,
+                        ServiceName = "Siêu âm ổ bụng",
+                        Conclusion = "Gan nhiễm mỡ độ I",
+                        DoctorName = "BS TEST",
+                        ApproveTimeRaw = "30/12/2026 09:00:00",
+                        ApproveTime = new DateTime(2026, 12, 30, 9, 0, 0)
+                    };
+                    using (HisQuickHistory.TransparentConclusionOverlay ov8 = new HisQuickHistory.TransparentConclusionOverlay(hCfg8))
+                    {
+                        for (int oi = 0; oi < 50; oi++)
+                        {
+                            using (System.Drawing.Bitmap b = ov8.RenderToBitmapForTest(360, 120, hCfg8, sample8, (oi % 2) == 0))
+                            {
+                                if (b.Width != 360) throw new InvalidOperationException("Bad overlay width");
+                            }
+                        }
+                    }
+                    using (HisQuickHistory.HistoryDropdownPopup dd8 = new HisQuickHistory.HistoryDropdownPopup())
+                    {
+                        HisQuickHistory.HistoryBuckets hb8 = new HisQuickHistory.HistoryBuckets();
+                        hb8.PrimaryMatches.Add(sample8);
+                        hb8.AllRecords.Add(sample8);
+                        dd8.SetData(hb8, HisQuickHistory.ModalityGroup.SieuAmKhac, false, sample8);
+                        for (int di = 0; di < 30; di++)
+                        {
+                            using (System.Drawing.Bitmap b = dd8.RenderSnapshotForTest(520, 120))
+                            {
+                                if (b.Width != 520) throw new InvalidOperationException("Bad dropdown width");
+                            }
+                        }
+                    }
+                    using (HisQuickHistory.FloatingHistoryBar bar8 = new HisQuickHistory.FloatingHistoryBar(hCfg8))
+                    {
+                        bar8.UpdateState(HisQuickHistory.ModalityGroup.SieuAmKhac, "SA bụng", 1, 2, 3, false, false, false, "");
+                        bar8.UpdateState(HisQuickHistory.ModalityGroup.SieuAmKhac, "SA bụng", 0, 2, 3, false, false, false, "");
+                        bar8.UpdateState(HisQuickHistory.ModalityGroup.SieuAmKhac, "SA bụng", 0, 1, 3, false, false, false, "");
+                    }
+                    test8eOk = true;
+                }
+                catch (Exception ex8e)
+                {
+                    test8eOk = false;
+                    report.AppendLine("  8e error: " + ex8e.Message);
+                }
+                report.AppendLine((test8eOk ? "[PASS]" : "[FAIL]") + " 8e. Cached GDI+ fonts stress render (50x overlay + 30x dropdown + bar)");
+                if (!test8eOk) allPassed = false;
+
+                // 8f. Approval-before-sign edge-case guards: hidden tab rejection + GW_OWNER multi-window isolation
+                bool test8fOk = false;
+                try
+                {
+                    int selfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+
+                    // Case 1: Hidden tab ("DANH SÁCH") with hidden "Bỏ duyệt" & "btnXem" must fail closed
+                    using (Form hiddenTabForm = new Form())
+                    {
+                        hiddenTabForm.StartPosition = FormStartPosition.Manual;
+                        hiddenTabForm.Location = new System.Drawing.Point(-2600, -2600);
+                        hiddenTabForm.Size = new System.Drawing.Size(320, 180);
+                        Button hKhoa = new Button { Name = "LOGT_btnKhoa", Text = "Bỏ duyệt", Visible = false, Location = new System.Drawing.Point(10, 10), Size = new System.Drawing.Size(90, 28) };
+                        Button hXem = new Button { Name = "btnXem", Text = "Xem phiếu", Visible = false, Location = new System.Drawing.Point(110, 10), Size = new System.Drawing.Size(90, 28) };
+                        hiddenTabForm.Controls.Add(hKhoa);
+                        hiddenTabForm.Controls.Add(hXem);
+                        hiddenTabForm.Show();
+                        Application.DoEvents();
+
+                        List<HisControlInfo> csHidden = Win32Interop.ScanWindowControls(hiddenTabForm.Handle, selfPid);
+                        bool hiddenRejected =
+                            HisAutomationEngine.FindApproveButton(csHidden, true) == null &&
+                            HisAutomationEngine.FindViewButton(csHidden, true) == null &&
+                            !HisAutomationEngine.VerifyMainWindowStrictlyApproved(hiddenTabForm.Handle, selfPid, hKhoa.Handle, IntPtr.Zero);
+
+                        hKhoa.Visible = true;
+                        hXem.Visible = true;
+                        Application.DoEvents();
+
+                        List<HisControlInfo> csVis = Win32Interop.ScanWindowControls(hiddenTabForm.Handle, selfPid);
+                        bool visibleAccepted =
+                            HisAutomationEngine.FindApproveButton(csVis, true) != null &&
+                            HisAutomationEngine.FindViewButton(csVis, true) != null &&
+                            HisAutomationEngine.VerifyMainWindowStrictlyApproved(hiddenTabForm.Handle, selfPid, hKhoa.Handle, IntPtr.Zero);
+
+                        hiddenTabForm.Close();
+
+                        // Case 2: Multi-window same-PID GW_OWNER isolation + ambiguous unowned fail-closed
+                        using (Form mainA = new Form())
+                        using (Form mainB = new Form())
+                        using (Form popupB = new Form())
+                        using (Form popupUnowned = new Form())
+                        {
+                            mainA.StartPosition = FormStartPosition.Manual; mainA.Location = new System.Drawing.Point(-2600, -2600); mainA.Size = new System.Drawing.Size(260, 140);
+                            mainB.StartPosition = FormStartPosition.Manual; mainB.Location = new System.Drawing.Point(-2600, -2400); mainB.Size = new System.Drawing.Size(260, 140);
+                            popupB.StartPosition = FormStartPosition.Manual; popupB.Location = new System.Drawing.Point(-2300, -2400); popupB.Size = new System.Drawing.Size(200, 100);
+                            popupUnowned.StartPosition = FormStartPosition.Manual; popupUnowned.Location = new System.Drawing.Point(-2300, -2200); popupUnowned.Size = new System.Drawing.Size(200, 100);
+
+                            mainA.Controls.Add(new Button { Name = "LOGT_btnKhoa", Text = "Bỏ duyệt", Visible = true, Location = new System.Drawing.Point(10, 10), Size = new System.Drawing.Size(90, 28) });
+                            mainB.Controls.Add(new Button { Name = "LOGT_btnKhoa", Text = "Duyệt", Visible = true, Location = new System.Drawing.Point(10, 10), Size = new System.Drawing.Size(90, 28) });
+
+                            mainA.Show();
+                            mainB.Show();
+                            popupB.Show(mainB);
+                            popupUnowned.Show();
+                            Application.DoEvents();
+
+                            IntPtr mH, bH, lH;
+                            bool ownedFound = HisAutomationEngine.FindMainHisApprovalHandles(selfPid, popupB.Handle, out mH, out bH, out lH);
+                            bool ownedLockedToB = ownedFound && mH == mainB.Handle && !HisAutomationEngine.VerifyMainWindowStrictlyApproved(mH, selfPid, bH, lH);
+
+                            IntPtr mU, bU, lU;
+                            bool unownedRejected = !HisAutomationEngine.FindMainHisApprovalHandles(selfPid, popupUnowned.Handle, out mU, out bU, out lU);
+
+                            popupUnowned.Close();
+                            popupB.Close();
+                            mainB.Close();
+                            mainA.Close();
+
+                            test8fOk = hiddenRejected && visibleAccepted && ownedLockedToB && unownedRejected;
+                        }
+                    }
+                }
+                catch (Exception ex8f)
+                {
+                    test8fOk = false;
+                    report.AppendLine("  8f error: " + ex8f.Message);
+                }
+                report.AppendLine((test8fOk ? "[PASS]" : "[FAIL]") + " 8f. Approval-before-sign hidden tab rejection & GW_OWNER multi-window isolation");
+                if (!test8fOk) allPassed = false;
+
+                // 8g. CreateRoundRect geometry clamping (no ArgumentException on tiny/zero rects)
+                bool test8gOk = false;
+                try
+                {
+                    System.Drawing.Rectangle[] testRects = new System.Drawing.Rectangle[] {
+                        new System.Drawing.Rectangle(0, 0, 2, 2),
+                        new System.Drawing.Rectangle(0, 0, 10, 4),
+                        new System.Drawing.Rectangle(0, 0, 20, 20)
+                    };
+                    int[] testRadii = new int[] { 10, 8, 0 };
+                    for (int i = 0; i < testRects.Length; i++)
+                    {
+                        using (System.Drawing.Drawing2D.GraphicsPath p1 = HisQuickHistory.TransparentConclusionOverlay.CreateRoundRect(testRects[i], testRadii[i]))
+                        using (System.Drawing.Drawing2D.GraphicsPath p2 = HisQuickHistory.HistoryDropdownPopup.CreateRoundRect(testRects[i], testRadii[i]))
+                        {
+                            if (p1 == null || p2 == null) throw new InvalidOperationException("Null GraphicsPath");
+                        }
+                    }
+                    test8gOk = true;
+                }
+                catch (Exception ex8g)
+                {
+                    test8gOk = false;
+                    report.AppendLine("  8g error: " + ex8g.Message);
+                }
+                report.AppendLine((test8gOk ? "[PASS]" : "[FAIL]") + " 8g. CreateRoundRect clamping safety (no ArgumentException)");
+                if (!test8gOk) allPassed = false;
+
+                // 9. Integrated Stats tab (HisStats merged into HisHotkey)
+                report.AppendLine("=== 9. INTEGRATED STATS TAB TESTS ===");
+
+                // 9a. UltrasoundClassifier & ShiftFilter & patient dedup
+                bool test9aOk = false;
+                try
+                {
+                    bool clsOk =
+                        HisStats.UltrasoundClassifier.IsImagingBucket(HisStats.UltrasoundClassifier.ClassifyServiceGroupBucket("SIÊU ÂM", "")) &&
+                        HisStats.UltrasoundClassifier.IsImagingBucket(HisStats.UltrasoundClassifier.ClassifyServiceGroupBucket("X-QUANG", "")) &&
+                        HisStats.UltrasoundClassifier.IsImagingBucket(HisStats.UltrasoundClassifier.ClassifyServiceGroupBucket("CT SCANNER", "")) &&
+                        HisStats.UltrasoundClassifier.IsImagingBucket(HisStats.UltrasoundClassifier.ClassifyServiceGroupBucket("CỘNG HƯỞNG TỪ", "")) &&
+                        !HisStats.UltrasoundClassifier.IsImagingBucket(HisStats.UltrasoundClassifier.ClassifyServiceGroupBucket("XÉT NGHIỆM", "")) &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm Doppler mạch máu chi dưới") == "Siêu âm Mạch máu" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm Doppler thai") == "Siêu âm Doppler thai" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm đàn hồi mô gan (xơ gan)") == "Siêu âm Xơ gan" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm thai 4D") == "Siêu âm 3D/4D" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm Doppler màu tim") == "Siêu âm Tim" &&
+                        HisStats.UltrasoundClassifier.ClassifyUltrasoundType("SIÊU ÂM", "Siêu âm ổ bụng tổng quát") == "Siêu âm thường" &&
+                        HisStats.UltrasoundClassifier.ClassifyXQuangType("X-QUANG", "Chụp X-quang ngực thẳng (KTS)") == "X-Quang (KTS)" &&
+                        HisStats.UltrasoundClassifier.ClassifyXQuangType("X-QUANG", "Chụp X-quang răng") == "X-Quang khác";
+                    bool shiftOk =
+                        HisStats.ShiftFilter.Matches(new DateTime(2026, 12, 30, 6, 30, 0), HisStats.ShiftFilter.AfterHours) &&
+                        HisStats.ShiftFilter.Matches(new DateTime(2026, 12, 30, 12, 0, 0), HisStats.ShiftFilter.AfterHours) &&
+                        HisStats.ShiftFilter.Matches(new DateTime(2026, 12, 30, 22, 0, 0), HisStats.ShiftFilter.NightDuty) &&
+                        HisStats.ShiftFilter.Matches(new DateTime(2026, 12, 30, 8, 30, 0), HisStats.ShiftFilter.Morning);
+                    List<HisStats.CaseRecord> dedupSample = new List<HisStats.CaseRecord> {
+                        new HisStats.CaseRecord { MaYTe = "BN001", TenBenhNhan = "Nguyen A", TongLuot = 1 },
+                        new HisStats.CaseRecord { MaYTe = "BN001", TenBenhNhan = "Nguyen A", TongLuot = 1 },
+                        new HisStats.CaseRecord { MaYTe = "BN002", TenBenhNhan = "Tran B", TongLuot = 1 }
+                    };
+                    bool dedupOk = HisStats.ShiftFilter.CountUniquePatients(dedupSample) == 2;
+                    test9aOk = clsOk && shiftOk && dedupOk;
+                }
+                catch (Exception ex9a)
+                {
+                    test9aOk = false;
+                    report.AppendLine("  9a error: " + ex9a.Message);
+                }
+                report.AppendLine((test9aOk ? "[PASS]" : "[FAIL]") + " 9a. Integrated Ultrasound/XQ classifier, ShiftFilter & patient dedup");
+                if (!test9aOk) allPassed = false;
+
+                // 9b. RisExcelExporter 6-sheet OpenXML round-trip
+                bool test9bOk = false;
+                string tmpXlsx9 = Path.Combine(Path.GetTempPath(), "hishotkey_stats_test_" + Guid.NewGuid().ToString("N") + ".xlsx");
+                try
+                {
+                    List<HisStats.CaseRecord> syn9 = new List<HisStats.CaseRecord> {
+                        new HisStats.CaseRecord { Stt = 1, MaYTe = "BN01", TenBenhNhan = "BN Mot", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm", TenDichVu = "Siêu âm ổ bụng", IsUltrasound = true, LoaiSieuAm = "Siêu âm thường", HasApprover = true, NguoiDuyet = "BS A", ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 15, 0), LuotNgoaiTru = 1, TongLuot = 1 },
+                        new HisStats.CaseRecord { Stt = 2, MaYTe = "BN01", TenBenhNhan = "BN Mot", NhomDichVu = "X-QUANG", GroupBucket = "X-Quang", TenDichVu = "Chụp X-quang ngực thẳng (KTS)", LoaiXQuang = "X-Quang (KTS)", HasApprover = true, NguoiDuyet = "BS A", ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 25, 0), LuotNgoaiTru = 1, TongLuot = 1 },
+                        new HisStats.CaseRecord { Stt = 3, MaYTe = "BN02", TenBenhNhan = "BN Hai", NhomDichVu = "CT", GroupBucket = "CT", TenDichVu = "CT sọ não", HasApprover = true, NguoiDuyet = "BS B", ThoiGianDuyet = new DateTime(2026, 12, 30, 17, 10, 0), LuotNoiTru = 1, TongLuot = 1 },
+                        new HisStats.CaseRecord { Stt = 4, MaYTe = "BN03", TenBenhNhan = "BN Ba", NhomDichVu = "MRI", GroupBucket = "MRI", TenDichVu = "MRI cột sống thắt lưng", HasApprover = true, NguoiDuyet = "BS B", ThoiGianDuyet = new DateTime(2026, 12, 30, 19, 30, 0), LuotNoiTru = 1, TongLuot = 1 }
+                    };
+                    HisStats.RisExcelExporter.ExportWorkbook(tmpXlsx9, syn9, "Tất cả", "30/12/2026", "Toàn khoa");
+                    using (System.IO.Compression.ZipArchive zip = System.IO.Compression.ZipFile.OpenRead(tmpXlsx9))
+                    {
+                        int sheetCount = 0;
+                        foreach (System.IO.Compression.ZipArchiveEntry ent in zip.Entries)
+                        {
+                            if (ent.FullName.StartsWith("xl/worksheets/sheet", StringComparison.OrdinalIgnoreCase) && ent.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                                sheetCount++;
+                        }
+                        test9bOk = (new FileInfo(tmpXlsx9).Length > 2000) && (sheetCount == 6);
+                    }
+                }
+                catch (Exception ex9b)
+                {
+                    test9bOk = false;
+                    report.AppendLine("  9b error: " + ex9b.Message);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpXlsx9)) File.Delete(tmpXlsx9); } catch { }
+                }
+                report.AppendLine((test9bOk ? "[PASS]" : "[FAIL]") + " 9b. Integrated RisExcelExporter 6-sheet OpenXML export");
+                if (!test9bOk) allPassed = false;
+
+                // 9c. DataCleanupHelper & DataCleanupDialog folder-row non-overlap
+                bool test9cOk = false;
+                try
+                {
+                    float sc9 = HisQuickHistory.Win32Helper.GetSystemDpiScale();
+                    string dummyDef = Path.Combine(Path.GetTempPath(), "hishotkey_cleanup_dummy");
+                    using (HisStats.DataCleanupDialog dlg = new HisStats.DataCleanupDialog(dummyDef, "", sc9))
+                    {
+                        dlg.StartPosition = FormStartPosition.Manual;
+                        dlg.Location = new System.Drawing.Point(-2600, -2600);
+                        dlg.Show();
+                        Application.DoEvents();
+                        bool okMin = true, okMid = true, okWide = true;
+                        dlg.Width = (int)Math.Round(640 * sc9); Application.DoEvents();
+                        okMin = dlg.VerifyFolderRowLayoutNoOverlap(false) && dlg.VerifyFolderRowLayoutNoOverlap(true);
+                        dlg.Width = (int)Math.Round(740 * sc9); Application.DoEvents();
+                        okMid = dlg.VerifyFolderRowLayoutNoOverlap(false) && dlg.VerifyFolderRowLayoutNoOverlap(true);
+                        dlg.Width = (int)Math.Round(920 * sc9); Application.DoEvents();
+                        okWide = dlg.VerifyFolderRowLayoutNoOverlap(false) && dlg.VerifyFolderRowLayoutNoOverlap(true);
+                        dlg.Close();
+                        test9cOk = okMin && okMid && okWide;
+                    }
+                }
+                catch (Exception ex9c)
+                {
+                    test9cOk = false;
+                    report.AppendLine("  9c error: " + ex9c.Message);
+                }
+                report.AppendLine((test9cOk ? "[PASS]" : "[FAIL]") + " 9c. Integrated DataCleanupDialog DPI non-overlap (640/740/920)");
+                if (!test9cOk) allPassed = false;
+
+                // 9d. StatsChartsPanel GDI+ render (department + single-doctor modes)
+                bool test9dOk = false;
+                try
+                {
+                    float sc9 = HisQuickHistory.Win32Helper.GetSystemDpiScale();
+                    List<HisStats.CaseRecord> cRecs = new List<HisStats.CaseRecord> {
+                        new HisStats.CaseRecord { MaYTe = "P1", TenBenhNhan = "A", GroupBucket = "Siêu âm", IsUltrasound = true, LoaiSieuAm = "Siêu âm thường", TenDichVu = "Siêu âm ổ bụng", HasApprover = true, NguoiDuyet = "BS A", ThoiGianDuyet = new DateTime(2026, 12, 30, 8, 10, 0), LuotNgoaiTru = 1, TongLuot = 1 },
+                        new HisStats.CaseRecord { MaYTe = "P2", TenBenhNhan = "B", GroupBucket = "X-Quang", LoaiXQuang = "X-Quang (KTS)", TenDichVu = "XQ ngực KTS", HasApprover = true, NguoiDuyet = "BS A", ThoiGianDuyet = new DateTime(2026, 12, 30, 17, 10, 0), LuotNoiTru = 1, TongLuot = 1 },
+                        new HisStats.CaseRecord { MaYTe = "P3", TenBenhNhan = "C", GroupBucket = "CT", TenDichVu = "CT sọ não", HasApprover = true, NguoiDuyet = "BS B", ThoiGianDuyet = new DateTime(2026, 12, 30, 9, 0, 0), LuotNgoaiTru = 1, TongLuot = 1 }
+                    };
+                    using (Form cHost = new Form())
+                    {
+                        cHost.StartPosition = FormStartPosition.Manual;
+                        cHost.Location = new System.Drawing.Point(-2600, -2600);
+                        cHost.Size = new System.Drawing.Size(960, 620);
+                        cHost.Show();
+                        using (HisStats.StatsChartsPanel cp = new HisStats.StatsChartsPanel(false, sc9))
+                        {
+                            cp.Dock = DockStyle.Fill;
+                            cHost.Controls.Add(cp);
+                            cp.UpdateData(cRecs, "Tất cả", "BS A");
+                            Application.DoEvents();
+                            using (System.Drawing.Bitmap b1 = cp.RenderChartsToBitmap())
+                            {
+                                test9dOk = (b1 != null && b1.Width >= 400 && b1.Height >= 300);
+                            }
+                            cHost.Controls.Remove(cp);
+                        }
+                        using (HisStats.StatsChartsPanel dcp = new HisStats.StatsChartsPanel(true, sc9))
+                        {
+                            dcp.Dock = DockStyle.Fill;
+                            cHost.Controls.Add(dcp);
+                            dcp.UpdateData(cRecs, "Tất cả", "BS A", "BS A");
+                            Application.DoEvents();
+                            using (System.Drawing.Bitmap b2 = dcp.RenderChartsToBitmap())
+                            {
+                                test9dOk = test9dOk && (b2 != null && b2.Width >= 400 && b2.Height >= 300);
+                            }
+                            cHost.Controls.Remove(dcp);
+                        }
+                        cHost.Close();
+                    }
+                }
+                catch (Exception ex9d)
+                {
+                    test9dOk = false;
+                    report.AppendLine("  9d error: " + ex9d.Message);
+                }
+                report.AppendLine((test9dOk ? "[PASS]" : "[FAIL]") + " 9d. Integrated StatsChartsPanel GDI+ render (dept + doctor)");
+                if (!test9dOk) allPassed = false;
+
+                // 9e. StatsDashboardPanel cached bold Font + FloatingStatsButton STA 3x lifecycle
+                bool test9eOk = false;
+                try
+                {
+                    float sc9 = HisQuickHistory.Win32Helper.GetSystemDpiScale();
+                    HisStats.StatsConfig fCfg9 = new HisStats.StatsConfig { ShowFloatingButton = false };
+                    using (Form host9 = new Form())
+                    {
+                        host9.StartPosition = FormStartPosition.Manual;
+                        host9.Location = new System.Drawing.Point(-2600, -2600);
+                        host9.Size = new System.Drawing.Size(1100, 700);
+                        host9.Show();
+                        for (int i = 0; i < 3; i++)
+                        {
+                            using (HisStats.FloatingStatsButton fb9 = new HisStats.FloatingStatsButton(fCfg9, host9, delegate { return true; }, delegate { return false; }))
+                            {
+                                fb9.StartTracking();
+                                fb9.RefreshVisibilityNow();
+                                Application.DoEvents();
+                                fb9.StopTracking();
+                            }
+                        }
+                        using (HisStats.StatsDashboardPanel sp9 = new HisStats.StatsDashboardPanel(host9, sc9, delegate { return true; }, delegate { return false; }, null, null))
+                        {
+                            host9.Controls.Add(sp9);
+                            Application.DoEvents();
+                            System.Drawing.Font expF = sp9.GridBoldFontForTest;
+                            System.Drawing.Font f1 = sp9.FormatMatrixTotalCellFontForTest();
+                            System.Drawing.Font f2 = sp9.FormatMatrixTotalCellFontForTest();
+                            test9eOk = expF != null && object.ReferenceEquals(expF, f1) && object.ReferenceEquals(f1, f2);
+                            sp9.Shutdown();
+                            host9.Controls.Remove(sp9);
+                        }
+                        host9.Close();
+                    }
+                }
+                catch (Exception ex9e)
+                {
+                    test9eOk = false;
+                    report.AppendLine("  9e error: " + ex9e.Message);
+                }
+                report.AppendLine((test9eOk ? "[PASS]" : "[FAIL]") + " 9e. StatsDashboardPanel cached bold Font & FloatingStatsButton STA 3x lifecycle");
+                if (!test9eOk) allPassed = false;
+
                 try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
+                try { HisStats.Win32Helper.CleanupRemoteBuffers(); } catch { }
             }
             catch (Exception ex)
             {

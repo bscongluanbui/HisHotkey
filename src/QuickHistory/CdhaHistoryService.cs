@@ -122,6 +122,7 @@ namespace HisQuickHistory
             public string Address;
         }
 
+        private const int MaxCacheEntries = 64;
         private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan EmptyCacheTtl = TimeSpan.FromSeconds(20);
         private static readonly object _clsCacheLock = new object();
@@ -175,6 +176,108 @@ namespace HisQuickHistory
             if (string.IsNullOrEmpty(key)) return;
             CacheEntry removed;
             _cache.TryRemove(key, out removed);
+        }
+
+        public int PruneExpiredCache()
+        {
+            int pruned = 0;
+            DateTime now = DateTime.UtcNow;
+
+            List<string> expiredKeys = new List<string>();
+            List<KeyValuePair<string, DateTime>> aliveEntries = new List<KeyValuePair<string, DateTime>>();
+            foreach (KeyValuePair<string, CacheEntry> kv in _cache)
+            {
+                CacheEntry entry = kv.Value;
+                if (entry == null)
+                {
+                    expiredKeys.Add(kv.Key);
+                    continue;
+                }
+                TimeSpan ttl = (entry.Records == null || entry.Records.Count == 0) ? EmptyCacheTtl : CacheTtl;
+                if ((now - entry.LoadedAtUtc) > ttl)
+                    expiredKeys.Add(kv.Key);
+                else
+                    aliveEntries.Add(new KeyValuePair<string, DateTime>(kv.Key, entry.LoadedAtUtc));
+            }
+            for (int i = 0; i < expiredKeys.Count; i++)
+            {
+                CacheEntry rem;
+                if (_cache.TryRemove(expiredKeys[i], out rem))
+                    pruned++;
+            }
+
+            if (aliveEntries.Count > MaxCacheEntries)
+            {
+                aliveEntries.Sort(delegate(KeyValuePair<string, DateTime> a, KeyValuePair<string, DateTime> b)
+                {
+                    return a.Value.CompareTo(b.Value);
+                });
+                int excess = aliveEntries.Count - MaxCacheEntries;
+                for (int i = 0; i < excess; i++)
+                {
+                    CacheEntry rem;
+                    if (_cache.TryRemove(aliveEntries[i].Key, out rem))
+                        pruned++;
+                }
+            }
+
+            List<IntPtr> deadPages = new List<IntPtr>();
+            foreach (IntPtr hwnd in _confirmedPagePatientCode.Keys)
+            {
+                if (!Win32Helper.IsWindow(hwnd))
+                    deadPages.Add(hwnd);
+            }
+            for (int i = 0; i < deadPages.Count; i++)
+            {
+                string dummy;
+                if (_confirmedPagePatientCode.TryRemove(deadPages[i], out dummy))
+                    pruned++;
+            }
+
+            List<int> deadPids = new List<int>();
+            foreach (int pid in _pidLocks.Keys)
+            {
+                if (!Win32Helper.IsProcessAlive(pid))
+                    deadPids.Add(pid);
+            }
+            for (int i = 0; i < deadPids.Count; i++)
+            {
+                SemaphoreSlim sem;
+                if (_pidLocks.TryRemove(deadPids[i], out sem))
+                {
+                    pruned++;
+                    if (sem != null)
+                    {
+                        try
+                        {
+                            if (sem.Wait(0))
+                                sem.Dispose();
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            return pruned;
+        }
+
+        public int GetCacheCountForTest()
+        {
+            return _cache.Count;
+        }
+
+        internal void SeedCacheForTest(string patientCode, DateTime loadedAtUtc, List<CdhaRecord> recs)
+        {
+            string key = ModalityClassifier.NormalizePatientCode(patientCode);
+            if (string.IsNullOrEmpty(key)) return;
+            _cache[key] = new CacheEntry
+            {
+                LoadedAtUtc = loadedAtUtc,
+                PatientName = "TEST",
+                PageCount = 1,
+                PagesLoaded = 1,
+                Records = CloneRecords(recs)
+            };
         }
 
         public bool TryGetCached(string patientCode, out List<CdhaRecord> records)
@@ -740,7 +843,7 @@ namespace HisQuickHistory
         public static List<CdhaRecord> ReadLstCdhaViaMsaa(IntPtr lstCdhaHwnd, int pageNumber)
         {
             List<CdhaRecord> records = new List<CdhaRecord>();
-            if (lstCdhaHwnd == IntPtr.Zero || !Win32Helper.IsWindow(lstCdhaHwnd))
+            if (lstCdhaHwnd == IntPtr.Zero || !Win32Helper.IsWindow(lstCdhaHwnd) || !Win32Helper.IsWindowResponsive(lstCdhaHwnd, 100))
                 return records;
 
             object obj = null;
@@ -974,7 +1077,7 @@ namespace HisQuickHistory
             rowCount = -1;
             gridSig = "";
             hasApprovedSig = false;
-            if (lstCdhaHwnd == IntPtr.Zero || !Win32Helper.IsWindow(lstCdhaHwnd))
+            if (lstCdhaHwnd == IntPtr.Zero || !Win32Helper.IsWindow(lstCdhaHwnd) || !Win32Helper.IsWindowResponsive(lstCdhaHwnd, 80))
                 return;
 
             object obj = null;
@@ -1072,6 +1175,32 @@ namespace HisQuickHistory
             }
         }
 
+        private static Task<T> RunOnStaAsync<T>(Func<T> work)
+        {
+            TaskCompletionSource<T> tcs = new TaskCompletionSource<T>();
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    tcs.SetResult(work());
+                }
+                catch (OperationCanceledException oce)
+                {
+                    tcs.SetCanceled();
+                    if (oce == null) { }
+                }
+                catch (Exception ex)
+                {
+                    tcs.SetException(ex);
+                }
+            });
+            t.IsBackground = true;
+            t.Name = "CdhaStaWorker";
+            try { t.SetApartmentState(ApartmentState.STA); } catch { }
+            t.Start();
+            return tcs.Task;
+        }
+
         public async Task<HistoryFetchResult> FetchHistoryAsync(ActiveCaseContext ctx, bool forceRefresh, CancellationToken ct)
         {
             HistoryFetchResult result = new HistoryFetchResult();
@@ -1101,6 +1230,8 @@ namespace HisQuickHistory
             System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
+                return await RunOnStaAsync<HistoryFetchResult>(delegate()
+                {
                 ct.ThrowIfCancellationRequested();
 
                 if (!forceRefresh)
@@ -1228,6 +1359,8 @@ namespace HisQuickHistory
                     PagesLoaded = pagesLoaded,
                     Records = CloneRecords(all)
                 };
+                if (_cache.Count > MaxCacheEntries)
+                    PruneExpiredCache();
 
                 result.Success = true;
                 result.ElapsedMs = sw.ElapsedMilliseconds;
@@ -1236,6 +1369,7 @@ namespace HisQuickHistory
                 result.StatusMessage = string.Format("Đã đọc {0} mục ({1}ms{2})", all.Count, result.ElapsedMs, result.UsedBootstrapFallback ? ", bootstrap" : ", ngầm");
                 Log("BN " + ctx.PatientCode + ": " + result.StatusMessage);
                 return result;
+                }).ConfigureAwait(false);
             }
             finally
             {
@@ -1725,6 +1859,8 @@ namespace HisQuickHistory
             await pidLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
+                return await RunOnStaAsync<bool>(delegate()
+                {
                 ct.ThrowIfCancellationRequested();
                 BenhSuControls bs = FindBenhSuControlsCached(ctx.HisHwnd, ctx.Pid);
                 if (!bs.HasTabControls)
@@ -1807,6 +1943,7 @@ namespace HisQuickHistory
 
                 Log("Không mở được phiếu chi tiết cho mục: " + record.ServiceName);
                 return false;
+                }).ConfigureAwait(false);
             }
             finally
             {
@@ -1821,6 +1958,9 @@ namespace HisQuickHistory
 
             int targetRowIndex = FindMatchingRowIndex(lstCdhaHwnd, record);
             if (targetRowIndex <= 0)
+                return IntPtr.Zero;
+
+            if (lstCdhaHwnd == IntPtr.Zero || !Win32Helper.IsWindow(lstCdhaHwnd) || !Win32Helper.IsWindowResponsive(lstCdhaHwnd, 100))
                 return IntPtr.Zero;
 
             object obj = null;

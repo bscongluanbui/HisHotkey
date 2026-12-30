@@ -14,6 +14,9 @@ updates/
 # Local user settings & test logs
 config.json
 hisquickhistory_config.json
+hisstats_config.json
+crash.log
+hisstats_crash.log
 selftest_result.txt
 
 # Separate legacy/other subprojects

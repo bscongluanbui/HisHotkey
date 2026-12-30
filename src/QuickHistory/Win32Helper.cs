@@ -537,6 +537,11 @@ namespace HisQuickHistory
             return "";
         }
 
+        public static bool IsProcessAlive(int pid)
+        {
+            return IsProcessAliveFast(pid);
+        }
+
         private static bool IsProcessAliveFast(int pid)
         {
             if (pid <= 0) return false;
@@ -1080,7 +1085,7 @@ namespace HisQuickHistory
         public static List<HisTabItem> GetHisTabs(IntPtr tabNavHwnd)
         {
             List<HisTabItem> tabs = new List<HisTabItem>();
-            if (tabNavHwnd == IntPtr.Zero || !IsWindow(tabNavHwnd))
+            if (tabNavHwnd == IntPtr.Zero || !IsWindow(tabNavHwnd) || !IsWindowResponsive(tabNavHwnd, 80))
                 return tabs;
 
             object obj = null;

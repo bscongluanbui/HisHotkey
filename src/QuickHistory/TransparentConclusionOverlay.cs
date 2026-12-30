@@ -36,6 +36,31 @@ namespace HisQuickHistory
         private Rectangle _bodyRc;
         private Rectangle _footerDetailRc;
 
+        // Cached drawing fonts (disposed cleanly on Form dispose)
+        private Font _fPage;
+        private Font _fBadge;
+        private Font _fDate;
+        private Font _fBody;
+        private Font _fFooterBold;
+        private Font _fFooterItalic;
+        private Font _fEmpty;
+        private Font _fMiniSingle;
+        private Font _fMiniMulti;
+
+        private void EnsureCachedFonts()
+        {
+            if (_fPage != null) return;
+            _fPage = new Font("Segoe UI", 7.5F, FontStyle.Bold);
+            _fBadge = new Font("Segoe UI", 7.5F, FontStyle.Bold);
+            _fDate = new Font("Segoe UI", 8.0F, FontStyle.Bold);
+            _fBody = new Font("Segoe UI", 8.75F, FontStyle.Regular);
+            _fFooterBold = new Font("Segoe UI", 7.5F, FontStyle.Bold);
+            _fFooterItalic = new Font("Segoe UI", 7.25F, FontStyle.Italic);
+            _fEmpty = new Font("Segoe UI", 8.5F, FontStyle.Italic);
+            _fMiniSingle = new Font("Segoe UI", 7.75F, FontStyle.Bold);
+            _fMiniMulti = new Font("Segoe UI", 7.25F, FontStyle.Bold);
+        }
+
         public event Action PrevRequested;
         public event Action NextRequested;
         public event Action ToggleAllRequested;
@@ -235,6 +260,7 @@ namespace HisQuickHistory
             out int maxScrollOut)
         {
             maxScrollOut = 0;
+            EnsureCachedFonts();
             float scale = (dpi >= 72f ? dpi : 96f) / 96f;
             Bitmap bmp = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
             bmp.SetResolution(dpi >= 72f ? dpi : 96f, dpi >= 72f ? dpi : 96f);
@@ -321,9 +347,7 @@ namespace HisQuickHistory
                     _btnNextRc = new Rectangle(rx - navW, btnTop, navW, btnH);
                     rx -= (navW + S(2, scale));
                     string pageLbl = (index + 1) + "/" + totalCount;
-                    SizeF psz;
-                    using (Font pf = new Font("Segoe UI", 7.5F, FontStyle.Bold))
-                        psz = g.MeasureString(pageLbl, pf);
+                    SizeF psz = g.MeasureString(pageLbl, _fPage);
                     int pW = Math.Max(S(22, scale), (int)Math.Ceiling(psz.Width) + S(2, scale));
                     Rectangle pageRc = new Rectangle(rx - pW, btnTop, pW, btnH);
                     rx -= (pW + S(1, scale));
@@ -331,8 +355,7 @@ namespace HisQuickHistory
                     rx -= (navW + S(2, scale));
 
                     DrawMiniButton(g, _btnPrevRc, "◀", hovered && hoverBtn == 1, false, Color.FromArgb(30, 41, 59), bgAlpha, scale);
-                    using (Font pf = new Font("Segoe UI", 7.5F, FontStyle.Bold))
-                        DrawCrispText(g, pageLbl, pf, pageRc, Color.FromArgb(30, 41, 59), useTextHalo, StringAlignment.Center, StringAlignment.Center, false);
+                    DrawCrispText(g, pageLbl, _fPage, pageRc, Color.FromArgb(30, 41, 59), useTextHalo, StringAlignment.Center, StringAlignment.Center, false);
                     DrawMiniButton(g, _btnNextRc, "▶", hovered && hoverBtn == 2, false, Color.FromArgb(30, 41, 59), bgAlpha, scale);
                 }
 
@@ -341,41 +364,36 @@ namespace HisQuickHistory
                 if (record != null)
                 {
                     string badge = ModalityClassifier.GetRecordBadge(record);
-                    using (Font bf = new Font("Segoe UI", 7.5F, FontStyle.Bold))
+                    SizeF bsz = g.MeasureString(badge, _fBadge);
+                    int maxBadgeW = Math.Max(S(40, scale), rx - lx - S(72, scale));
+                    int bw = Math.Min(maxBadgeW, Math.Max(S(26, scale), (int)Math.Ceiling(bsz.Width) + S(8, scale)));
+                    Rectangle badgeRc = new Rectangle(lx, S(5, scale), bw, S(16, scale));
+                    using (GraphicsPath bp = CreateRoundRect(badgeRc, S(3, scale)))
+                    using (SolidBrush bb = new SolidBrush(Color.FromArgb(Math.Min(255, hovered ? 245 : 225), accent)))
+                        g.FillPath(bb, bp);
+                    using (SolidBrush wbr = new SolidBrush(Color.White))
+                    using (StringFormat sf = new StringFormat
                     {
-                        SizeF bsz = g.MeasureString(badge, bf);
-                        int maxBadgeW = Math.Max(S(40, scale), rx - lx - S(72, scale));
-                        int bw = Math.Min(maxBadgeW, Math.Max(S(26, scale), (int)Math.Ceiling(bsz.Width) + S(8, scale)));
-                        Rectangle badgeRc = new Rectangle(lx, S(5, scale), bw, S(16, scale));
-                        using (GraphicsPath bp = CreateRoundRect(badgeRc, S(3, scale)))
-                        using (SolidBrush bb = new SolidBrush(Color.FromArgb(Math.Min(255, hovered ? 245 : 225), accent)))
-                            g.FillPath(bb, bp);
-                        using (SolidBrush wbr = new SolidBrush(Color.White))
-                        using (StringFormat sf = new StringFormat
-                        {
-                            Alignment = StringAlignment.Center,
-                            LineAlignment = StringAlignment.Center,
-                            Trimming = StringTrimming.EllipsisCharacter,
-                            FormatFlags = StringFormatFlags.NoWrap
-                        })
-                        {
-                            g.DrawString(badge, bf, wbr, badgeRc, sf);
-                        }
-                        lx += bw + S(6, scale);
+                        Alignment = StringAlignment.Center,
+                        LineAlignment = StringAlignment.Center,
+                        Trimming = StringTrimming.EllipsisCharacter,
+                        FormatFlags = StringFormatFlags.NoWrap
+                    })
+                    {
+                        g.DrawString(badge, _fBadge, wbr, badgeRc, sf);
                     }
+                    lx += bw + S(6, scale);
 
                     string dateText = record.ShortDateText;
                     int avail = Math.Max(S(10, scale), rx - lx - S(2, scale));
                     Rectangle dateRc = new Rectangle(lx, btnTop, avail, btnH);
-                    using (Font df = new Font("Segoe UI", 8.0F, FontStyle.Bold))
-                        DrawCrispText(g, dateText, df, dateRc, Color.FromArgb(15, 23, 42), useTextHalo, StringAlignment.Near, StringAlignment.Center, true);
+                    DrawCrispText(g, dateText, _fDate, dateRc, Color.FromArgb(15, 23, 42), useTextHalo, StringAlignment.Near, StringAlignment.Center, true);
                 }
                 else
                 {
                     int avail = Math.Max(S(10, scale), rx - lx - S(2, scale));
                     Rectangle titleRc = new Rectangle(lx, btnTop, avail, btnH);
-                    using (Font df = new Font("Segoe UI", 8.0F, FontStyle.Bold))
-                        DrawCrispText(g, "Lịch sử nhanh", df, titleRc, Color.FromArgb(51, 65, 85), useTextHalo, StringAlignment.Near, StringAlignment.Center, true);
+                    DrawCrispText(g, "Lịch sử nhanh", _fDate, titleRc, Color.FromArgb(51, 65, 85), useTextHalo, StringAlignment.Near, StringAlignment.Center, true);
                 }
 
                 // Hairline under header
@@ -394,7 +412,6 @@ namespace HisQuickHistory
                         ? "(Chưa có kết luận)"
                         : record.Conclusion.Replace("\r\n", "\n").Trim();
 
-                    using (Font cf = new Font("Segoe UI", 8.75F, FontStyle.Regular))
                     using (StringFormat bodySf = new StringFormat
                     {
                         Alignment = StringAlignment.Near,
@@ -402,14 +419,14 @@ namespace HisQuickHistory
                         Trimming = StringTrimming.None
                     })
                     {
-                        SizeF measured = g.MeasureString(concl, cf, _bodyRc.Width, bodySf);
+                        SizeF measured = g.MeasureString(concl, _fBody, _bodyRc.Width, bodySf);
                         int contentH = (int)Math.Ceiling(measured.Height) + S(2, scale);
                         maxScrollOut = Math.Max(0, contentH - _bodyRc.Height);
                         int clampedScroll = Math.Max(0, Math.Min(scrollOffset, maxScrollOut));
 
                         g.SetClip(_bodyRc);
                         RectangleF drawRc = new RectangleF(_bodyRc.X, _bodyRc.Y - clampedScroll, _bodyRc.Width, contentH + S(6, scale));
-                        DrawCrispTextF(g, concl, cf, drawRc, Color.FromArgb(15, 23, 42), useTextHalo, bodySf);
+                        DrawCrispTextF(g, concl, _fBody, drawRc, Color.FromArgb(15, 23, 42), useTextHalo, bodySf);
                         g.ResetClip();
 
                         // Subtle scrollbar thumb when scrollable
@@ -436,46 +453,38 @@ namespace HisQuickHistory
                         int detLblW = S(82, scale);
                         _footerDetailRc = new Rectangle(rightFooterX - detLblW, fy, detLblW, footerH);
                         rightFooterX -= (detLblW + S(4, scale));
-                        using (Font ff = new Font("Segoe UI", 7.5F, FontStyle.Bold))
-                        {
-                            Color dColor = (hoverBtn == 4) ? Color.FromArgb(2, 132, 199) : Color.FromArgb(3, 105, 161);
-                            DrawCrispText(g, detailLbl, ff, _footerDetailRc, dColor, false, StringAlignment.Far, StringAlignment.Center, true);
-                        }
+                        Color dColor = (hoverBtn == 4) ? Color.FromArgb(2, 132, 199) : Color.FromArgb(3, 105, 161);
+                        DrawCrispText(g, detailLbl, _fFooterBold, _footerDetailRc, dColor, false, StringAlignment.Far, StringAlignment.Center, true);
 
                         string copyLbl = copiedFlash ? "✓ Đã copy" : "Copy";
                         int cpW = S(56, scale);
                         _btnCopyRc = new Rectangle(rightFooterX - cpW, fy, cpW, footerH);
                         rightFooterX -= (cpW + S(4, scale));
-                        using (Font ff = new Font("Segoe UI", 7.5F, FontStyle.Bold))
-                        {
-                            Color cColor = copiedFlash
-                                ? Color.FromArgb(5, 150, 105)
-                                : ((hoverBtn == 6) ? Color.FromArgb(15, 23, 42) : Color.FromArgb(71, 85, 105));
-                            DrawCrispText(g, copyLbl, ff, _btnCopyRc, cColor, false, StringAlignment.Far, StringAlignment.Center, true);
-                        }
+                        Color cColor = copiedFlash
+                            ? Color.FromArgb(5, 150, 105)
+                            : ((hoverBtn == 6) ? Color.FromArgb(15, 23, 42) : Color.FromArgb(71, 85, 105));
+                        DrawCrispText(g, copyLbl, _fFooterBold, _btnCopyRc, cColor, false, StringAlignment.Far, StringAlignment.Center, true);
                     }
 
                     string docTxt = string.IsNullOrEmpty(record.DoctorName) ? "" : ("BS: " + record.DoctorName);
                     if (!string.IsNullOrEmpty(docTxt))
                     {
                         Rectangle docRc = new Rectangle(padX, fy, Math.Max(S(10, scale), rightFooterX - padX - S(3, scale)), footerH);
-                        using (Font ff = new Font("Segoe UI", 7.25F, FontStyle.Italic))
-                            DrawCrispText(g, docTxt, ff, docRc, Color.FromArgb(51, 65, 85), useTextHalo, StringAlignment.Near, StringAlignment.Center, true);
+                        DrawCrispText(g, docTxt, _fFooterItalic, docRc, Color.FromArgb(51, 65, 85), useTextHalo, StringAlignment.Near, StringAlignment.Center, true);
                     }
                 }
                 else
                 {
-                    using (Font cf = new Font("Segoe UI", 8.5F, FontStyle.Italic))
                     using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                     {
-                        DrawCrispTextF(g, string.IsNullOrEmpty(emptyText) ? "Chưa có lịch sử CLS tương ứng." : emptyText, cf, _bodyRc, Color.FromArgb(51, 65, 85), useTextHalo, sf);
+                        DrawCrispTextF(g, string.IsNullOrEmpty(emptyText) ? "Chưa có lịch sử CLS tương ứng." : emptyText, _fEmpty, _bodyRc, Color.FromArgb(51, 65, 85), useTextHalo, sf);
                     }
                 }
             }
             return bmp;
         }
 
-        private static void DrawMiniButton(Graphics g, Rectangle rc, string text, bool hot, bool active, Color fg, int bgAlpha, float scale)
+        private void DrawMiniButton(Graphics g, Rectangle rc, string text, bool hot, bool active, Color fg, int bgAlpha, float scale)
         {
             if (active)
             {
@@ -496,7 +505,7 @@ namespace HisQuickHistory
                     g.FillPath(br, p);
             }
 
-            using (Font f = new Font("Segoe UI", text.Length > 1 ? 7.25F : 7.75F, FontStyle.Bold))
+            Font f = (text.Length > 1) ? _fMiniMulti : _fMiniSingle;
             using (SolidBrush b = new SolidBrush(fg))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
@@ -535,10 +544,17 @@ namespace HisQuickHistory
             }
         }
 
-        private static GraphicsPath CreateRoundRect(Rectangle rect, int radius)
+        internal static GraphicsPath CreateRoundRect(Rectangle rect, int radius)
         {
             GraphicsPath path = new GraphicsPath();
-            int d = radius * 2;
+            int maxD = Math.Min(rect.Width, rect.Height);
+            if (radius <= 0 || maxD < 2)
+            {
+                if (rect.Width > 0 && rect.Height > 0)
+                    path.AddRectangle(rect);
+                return path;
+            }
+            int d = Math.Min(radius * 2, maxD);
             path.AddArc(rect.X, rect.Y, d, d, 180, 90);
             path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
             path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
@@ -672,6 +688,15 @@ namespace HisQuickHistory
             {
                 _copyTimer.Stop();
                 _copyTimer.Dispose();
+                if (_fPage != null) { _fPage.Dispose(); _fPage = null; }
+                if (_fBadge != null) { _fBadge.Dispose(); _fBadge = null; }
+                if (_fDate != null) { _fDate.Dispose(); _fDate = null; }
+                if (_fBody != null) { _fBody.Dispose(); _fBody = null; }
+                if (_fFooterBold != null) { _fFooterBold.Dispose(); _fFooterBold = null; }
+                if (_fFooterItalic != null) { _fFooterItalic.Dispose(); _fFooterItalic = null; }
+                if (_fEmpty != null) { _fEmpty.Dispose(); _fEmpty = null; }
+                if (_fMiniSingle != null) { _fMiniSingle.Dispose(); _fMiniSingle = null; }
+                if (_fMiniMulti != null) { _fMiniMulti.Dispose(); _fMiniMulti = null; }
             }
             base.Dispose(disposing);
         }

@@ -15,6 +15,7 @@ namespace HisHotkey
         private readonly HisAutomationEngine _engine;
         private readonly KeyboardHook _hook;
         private readonly HisQuickHistory.QuickHistoryManager _quickHistory;
+        private readonly HisStats.StatsDashboardPanel _statsPanel;
         private readonly AutoUpdateManager _updater;
         private Thread _pollThread;
         private readonly ManualResetEvent _pollStopEvent = new ManualResetEvent(false);
@@ -27,6 +28,7 @@ namespace HisHotkey
         private bool _updatingUi = false;
         private bool _startMinimized = false;
         private int _errorAlertOpen = 0;
+        private int _lastExitWarnTick = 0;
         private float _dpiScale = 1f;
         private int _selectedTab = 0;
 
@@ -34,8 +36,12 @@ namespace HisHotkey
         private Panel _pnlTabBar;
         private Button _btnTabHotkey;
         private Button _btnTabHistory;
+        private Button _btnTabStats;
         private Panel _tabPageHotkey;
         private Panel _tabPageHistory;
+        private Panel _tabPageStats;
+        private Size _compactSize;
+        private Size _statsSize;
 
         // Tab 1 (Hotkey & Device) UI controls
         private Panel _pnlContent;
@@ -83,6 +89,8 @@ namespace HisHotkey
         private ToolStripMenuItem _miHistoryAlwaysOpen;
         private ToolStripMenuItem _miHistoryCollapsed;
         private ToolStripMenuItem _miHistoryOff;
+        private ToolStripMenuItem _miOpenStats;
+        private ToolStripMenuItem _miShowStatsFloating;
         private ToolStripMenuItem _miCheckUpdate;
         private ToolStripMenuItem _miStartup;
 
@@ -152,6 +160,21 @@ namespace HisHotkey
                     UpdateTrayChecks();
                 });
 
+            _statsPanel = new HisStats.StatsDashboardPanel(
+                this,
+                _dpiScale,
+                delegate { return _config.MasterEnabled; },
+                delegate(int pid) { return _engine.IsWorkflowRunningForPid(pid); },
+                delegate
+                {
+                    RestoreFromTray();
+                    SelectTab(2);
+                },
+                delegate
+                {
+                    UpdateTrayChecks();
+                });
+
             BuildUI();
 
             _trayMenu = BuildTrayMenu();
@@ -166,7 +189,10 @@ namespace HisHotkey
             SelectTab(0);
 
             _hook.Install();
+            if (!_hook.IsInstalled)
+                AppendLog("Cảnh báo: Không cài được hook bàn phím (Win32 error " + _hook.LastInstallError + "). Phím tắt có thể không hoạt động.");
             _quickHistory.Start();
+            _statsPanel.Start();
             _pollRunning = true;
             _pollThread = new Thread(delegate()
             {
@@ -191,7 +217,7 @@ namespace HisHotkey
             SyncUpdateUi();
             _updater.StartPeriodicChecks();
 
-            AppendLog("Đã khởi động phần mềm v" + AutoUpdateManager.CurrentVersionString + " (tích hợp Phím tắt & Bệnh sử nhanh).");
+            AppendLog("Đã khởi động phần mềm v" + AutoUpdateManager.CurrentVersionString + " (tích hợp Phím tắt, Bệnh sử nhanh & Thống kê ca duyệt).");
             if (!string.IsNullOrEmpty(updatedFromVersion))
             {
                 string updMsg = "Đã cập nhật thành công từ v" + updatedFromVersion + " lên v" + AutoUpdateManager.CurrentVersionString + "!";
@@ -218,11 +244,14 @@ namespace HisHotkey
         private void BuildUI()
         {
             AutoScaleMode = AutoScaleMode.None;
-            Text = "HIS Hotkey & Bệnh sử nhanh — FPT eHospital";
-            int maxWorkH = Screen.PrimaryScreen != null ? (Screen.PrimaryScreen.WorkingArea.Height - S(24)) : S(860);
+            Text = "HIS Hotkey — Phím tắt, Bệnh sử & Thống kê (eHospital)";
+            Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, S(1280), S(800));
+            int maxWorkH = workArea.Height - S(24);
             int targetH = Math.Min(S(860), Math.Max(S(560), maxWorkH));
-            Size = new Size(S(596), targetH);
-            MinimumSize = new Size(S(548), Math.Min(S(520), targetH));
+            _compactSize = new Size(S(616), targetH);
+            _statsSize = new Size(Math.Min(workArea.Width - S(32), S(1180)), Math.Min(workArea.Height - S(32), S(780)));
+            Size = _compactSize;
+            MinimumSize = new Size(S(560), Math.Min(S(520), targetH));
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true;
@@ -240,7 +269,7 @@ namespace HisHotkey
             Controls.Add(pnlHeader);
 
             Label lblTitle = new Label();
-            lblTitle.Text = "HIS Hotkey & Bệnh Sử Nhanh";
+            lblTitle.Text = "HIS Hotkey — Phím tắt • Bệnh sử • Thống kê";
             lblTitle.Font = new Font("Segoe UI", 13.5F, FontStyle.Bold);
             lblTitle.ForeColor = Color.White;
             lblTitle.AutoSize = true;
@@ -278,6 +307,7 @@ namespace HisHotkey
                 _config.MasterEnabled = _tglMaster.Checked;
                 _config.Save();
                 if (_quickHistory != null) _quickHistory.OnMasterEnabledChanged(_config.MasterEnabled);
+                if (_statsPanel != null) _statsPanel.OnMasterEnabledChanged(_config.MasterEnabled);
                 UpdateTrayAppearance();
                 AppendLog(_config.MasterEnabled ? "Đã BẬT toàn bộ phần mềm." : "Đã TẠM TẮT toàn bộ phần mềm.");
             };
@@ -300,9 +330,13 @@ namespace HisHotkey
             _btnTabHotkey.Click += delegate { SelectTab(0); };
             _pnlTabBar.Controls.Add(_btnTabHotkey);
 
-            _btnTabHistory = CreateTabButton("📋 Bệnh sử nhanh (CLS)", 1);
+            _btnTabHistory = CreateTabButton("📋 Bệnh sử nhanh", 1);
             _btnTabHistory.Click += delegate { SelectTab(1); };
             _pnlTabBar.Controls.Add(_btnTabHistory);
+
+            _btnTabStats = CreateTabButton("📊 Thống kê ca duyệt", 2);
+            _btnTabStats.Click += delegate { SelectTab(2); };
+            _pnlTabBar.Controls.Add(_btnTabStats);
 
             // Global bottom version & update bar (always visible on both tabs without scrolling)
             Panel pnlUpdateBar = new Panel();
@@ -686,7 +720,7 @@ namespace HisHotkey
                 _config.DefaultDeviceEnabled = _tglDevice.Checked;
                 _config.Save();
                 UpdateTrayChecks();
-                AppendLog("Chức năng 3 (Thiết bị mặc định): " + (_config.DefaultDeviceEnabled ? "BẬT" : "TẮT"));
+                AppendLog("Chức năng 4 (Thiết bị mặc định): " + (_config.DefaultDeviceEnabled ? "BẬT" : "TẮT"));
             };
             _cardDevice.Controls.Add(_tglDevice);
 
@@ -800,6 +834,14 @@ namespace HisHotkey
             _tabPageHistory.Visible = false;
             pnlTabHost.Controls.Add(_tabPageHistory);
 
+            // ==================== TAB 3: STATS DASHBOARD ====================
+            _tabPageStats = new Panel();
+            _tabPageStats.Dock = DockStyle.Fill;
+            _tabPageStats.BackColor = Color.FromArgb(241, 245, 249);
+            _tabPageStats.Visible = false;
+            _tabPageStats.Controls.Add(_statsPanel);
+            pnlTabHost.Controls.Add(_tabPageStats);
+
             LayoutTabBar();
 
             _saveFeedbackTimer = new System.Windows.Forms.Timer();
@@ -827,7 +869,7 @@ namespace HisHotkey
                 {
                     Color accent = (tabIndex == 0)
                         ? Color.FromArgb(16, 185, 129)
-                        : Color.FromArgb(3, 105, 161);
+                        : (tabIndex == 1 ? Color.FromArgb(3, 105, 161) : Color.FromArgb(79, 70, 229));
                     int barH = Math.Max(3, S(3));
                     using (SolidBrush br = new SolidBrush(accent))
                         e.Graphics.FillRectangle(br, 0, b.Height - barH, b.Width, barH);
@@ -838,19 +880,67 @@ namespace HisHotkey
 
         private void LayoutTabBar()
         {
-            if (_pnlTabBar == null || _btnTabHotkey == null || _btnTabHistory == null)
+            if (_pnlTabBar == null || _btnTabHotkey == null || _btnTabHistory == null || _btnTabStats == null)
                 return;
             int w = _pnlTabBar.ClientSize.Width;
-            int half = Math.Max(S(150), w / 2);
-            _btnTabHotkey.SetBounds(0, 0, half, _pnlTabBar.Height - 1);
-            _btnTabHistory.SetBounds(half, 0, w - half, _pnlTabBar.Height - 1);
+            int w1 = Math.Max(S(140), w / 3);
+            int w2 = Math.Max(S(140), w / 3);
+            int w3 = Math.Max(S(140), w - w1 - w2);
+            int h = _pnlTabBar.Height - 1;
+            _btnTabHotkey.SetBounds(0, 0, w1, h);
+            _btnTabHistory.SetBounds(w1, 0, w2, h);
+            _btnTabStats.SetBounds(w1 + w2, 0, w3, h);
         }
 
-        private void SelectTab(int index)
+        private Size ClampSizeToCurrentMonitor(Size desired)
         {
-            _selectedTab = (index == 1) ? 1 : 0;
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int w = Math.Max(MinimumSize.Width, Math.Min(desired.Width, wa.Width - S(16)));
+            int h = Math.Max(MinimumSize.Height, Math.Min(desired.Height, wa.Height - S(16)));
+            return new Size(w, h);
+        }
+
+        private void KeepBoundsInsideWorkingArea()
+        {
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int x = Left;
+            int y = Top;
+            if (x + Width > wa.Right) x = Math.Max(wa.Left, wa.Right - Width);
+            if (y + Height > wa.Bottom) y = Math.Max(wa.Top, wa.Bottom - Height);
+            if (x < wa.Left) x = wa.Left;
+            if (y < wa.Top) y = wa.Top;
+            if (x != Left || y != Top)
+                Location = new Point(x, y);
+        }
+
+        internal int SelectedTabIndex { get { return _selectedTab; } }
+
+        internal void SelectTab(int index)
+        {
+            int nextTab = (index >= 0 && index <= 2) ? index : 0;
+            bool leavingStats = (_selectedTab == 2 && nextTab != 2);
+            bool enteringStats = (_selectedTab != 2 && nextTab == 2);
+
+            if (IsHandleCreated && WindowState == FormWindowState.Normal)
+            {
+                if (enteringStats)
+                {
+                    _compactSize = Size;
+                    Size = ClampSizeToCurrentMonitor(_statsSize);
+                    KeepBoundsInsideWorkingArea();
+                }
+                else if (leavingStats)
+                {
+                    _statsSize = Size;
+                    Size = ClampSizeToCurrentMonitor(_compactSize);
+                    KeepBoundsInsideWorkingArea();
+                }
+            }
+
+            _selectedTab = nextTab;
             if (_tabPageHotkey != null) _tabPageHotkey.Visible = (_selectedTab == 0);
             if (_tabPageHistory != null) _tabPageHistory.Visible = (_selectedTab == 1);
+            if (_tabPageStats != null) _tabPageStats.Visible = (_selectedTab == 2);
 
             if (_btnTabHotkey != null)
             {
@@ -864,8 +954,15 @@ namespace HisHotkey
                 _btnTabHistory.ForeColor = (_selectedTab == 1) ? Color.FromArgb(15, 23, 42) : Color.FromArgb(100, 116, 139);
                 _btnTabHistory.Invalidate();
             }
+            if (_btnTabStats != null)
+            {
+                _btnTabStats.BackColor = (_selectedTab == 2) ? Color.FromArgb(248, 250, 252) : Color.White;
+                _btnTabStats.ForeColor = (_selectedTab == 2) ? Color.FromArgb(15, 23, 42) : Color.FromArgb(100, 116, 139);
+                _btnTabStats.Invalidate();
+            }
 
             if (_selectedTab == 0) LayoutCards();
+            if (_statsPanel != null) _statsPanel.OnHostVisibilityOrBoundsChanged();
         }
 
         private void LayoutCards()
@@ -935,6 +1032,7 @@ namespace HisHotkey
             _config.Save();
 
             if (_quickHistory != null) _quickHistory.OnMasterEnabledChanged(_config.MasterEnabled);
+            if (_statsPanel != null) _statsPanel.OnMasterEnabledChanged(_config.MasterEnabled);
             UpdateTrayAppearance();
             AppendLog("Đã lưu toàn bộ cài đặt phím tắt vào config.json.");
             ThreadPool.QueueUserWorkItem(delegate
@@ -972,6 +1070,7 @@ namespace HisHotkey
                 _config.MasterEnabled = !_config.MasterEnabled;
                 _config.Save();
                 if (_quickHistory != null) _quickHistory.OnMasterEnabledChanged(_config.MasterEnabled);
+                if (_statsPanel != null) _statsPanel.OnMasterEnabledChanged(_config.MasterEnabled);
                 SyncUiFromConfig();
                 UpdateTrayAppearance();
                 AppendLog(_config.MasterEnabled ? "[Tray] Đã BẬT phần mềm." : "[Tray] Đã TẮT tạm phần mềm.");
@@ -1068,6 +1167,22 @@ namespace HisHotkey
             _miHistoryMenu.DropDownItems.Add(_miHistoryOff);
             menu.Items.Add(_miHistoryMenu);
 
+            _miOpenStats = new ToolStripMenuItem("Mở Thống kê ca duyệt (RIS00B0300302)");
+            _miOpenStats.Click += delegate
+            {
+                RestoreFromTray();
+                SelectTab(2);
+            };
+            menu.Items.Add(_miOpenStats);
+
+            _miShowStatsFloating = new ToolStripMenuItem("Hiện nút \"Thống kê\" trên RIS03");
+            _miShowStatsFloating.Checked = (_statsPanel != null && _statsPanel.ShowFloatingButton);
+            _miShowStatsFloating.Click += delegate
+            {
+                if (_statsPanel != null) _statsPanel.ToggleShowFloatingButton();
+            };
+            menu.Items.Add(_miShowStatsFloating);
+
             _miCheckUpdate = new ToolStripMenuItem("Kiểm tra cập nhật (v" + AutoUpdateManager.CurrentVersionString + ")");
             _fontTrayUpdateRegular = new Font(_miCheckUpdate.Font, FontStyle.Regular);
             _fontTrayUpdateBold = new Font(_miCheckUpdate.Font, FontStyle.Bold);
@@ -1091,6 +1206,28 @@ namespace HisHotkey
             ToolStripMenuItem miExit = new ToolStripMenuItem("Thoát chạy ngầm");
             miExit.Click += delegate
             {
+                if (_engine != null && _engine.IsAnyWorkflowRunning())
+                {
+                    int now = Environment.TickCount;
+                    if (_lastExitWarnTick == 0 || unchecked(now - _lastExitWarnTick) > 5000)
+                    {
+                        _lastExitWarnTick = now;
+                        AppendLog("Đang chạy thao tác Duyệt/Ký số — đợi xong hoặc bấm Thoát lần nữa trong 5 giây để buộc thoát.");
+                        if (_trayIcon != null && _trayIcon.Visible)
+                        {
+                            try
+                            {
+                                _trayIcon.ShowBalloonTip(
+                                    3500,
+                                    "Đang xử lý Duyệt/Ký số",
+                                    "Vui lòng đợi xong rồi thoát, hoặc bấm Thoát lần nữa trong 5 giây để buộc thoát.",
+                                    ToolTipIcon.Warning);
+                            }
+                            catch { }
+                        }
+                        return;
+                    }
+                }
                 _isExiting = true;
                 _pollRunning = false;
                 try { _pollStopEvent.Set(); } catch { }
@@ -1100,9 +1237,11 @@ namespace HisHotkey
                 }
                 if (_updater != null) _updater.Stop();
                 if (_quickHistory != null) _quickHistory.Dispose();
+                if (_statsPanel != null) _statsPanel.Shutdown();
                 WindowCloakManager.UninstallHook();
                 Win32Interop.CleanupRemoteBuffers();
                 HisQuickHistory.Win32Helper.CleanupRemoteBuffers();
+                HisStats.Win32Helper.CleanupRemoteBuffers();
                 _hook.Dispose();
                 _trayIcon.Visible = false;
                 Application.Exit();
@@ -1177,6 +1316,8 @@ namespace HisHotkey
             if (_miAutoAbnormalStatus != null) _miAutoAbnormalStatus.Checked = _config.AutoAbnormalStatusEnabled;
             if (_miDevice != null) _miDevice.Checked = _config.DefaultDeviceEnabled;
             if (_miStartup != null) _miStartup.Checked = _config.RunAtStartup;
+            if (_miShowStatsFloating != null && _statsPanel != null)
+                _miShowStatsFloating.Checked = _statsPanel.ShowFloatingButton;
 
             if (_quickHistory != null && _miHistoryMenu != null)
             {
@@ -1384,7 +1525,7 @@ namespace HisHotkey
             if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(new Action<string>(OnEngineLog), message);
+                try { BeginInvoke(new Action<string>(OnEngineLog), message); } catch { }
                 return;
             }
             AppendLog(message);
@@ -1432,7 +1573,7 @@ namespace HisHotkey
             if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(new Action<List<string>>(OnDevicesDiscovered), devices);
+                try { BeginInvoke(new Action<List<string>>(OnDevicesDiscovered), devices); } catch { }
                 return;
             }
             PopulateDeviceCombo(devices);
@@ -1444,7 +1585,7 @@ namespace HisHotkey
             if (IsDisposed || !IsHandleCreated) return;
             if (InvokeRequired)
             {
-                BeginInvoke(new Action<int>(OnConnectedWindowCountChanged), count);
+                try { BeginInvoke(new Action<int>(OnConnectedWindowCountChanged), count); } catch { }
                 return;
             }
             if (count > 0)
@@ -1467,6 +1608,7 @@ namespace HisHotkey
                 WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();
+            if (_statsPanel != null) _statsPanel.OnHostVisibilityOrBoundsChanged();
         }
 
         protected override void WndProc(ref Message m)
@@ -1487,6 +1629,7 @@ namespace HisHotkey
                 e.Cancel = true;
                 Hide();
                 ShowInTaskbar = false;
+                if (_statsPanel != null) _statsPanel.OnHostVisibilityOrBoundsChanged();
                 if (!_shownTrayHint && _trayIcon != null)
                 {
                     _shownTrayHint = true;
@@ -1510,9 +1653,15 @@ namespace HisHotkey
                 try { _pollStopEvent.Dispose(); } catch { }
                 if (_updater != null) _updater.Dispose();
                 if (_quickHistory != null) _quickHistory.Dispose();
+                if (_statsPanel != null)
+                {
+                    _statsPanel.Shutdown();
+                    _statsPanel.Dispose();
+                }
                 WindowCloakManager.UninstallHook();
                 Win32Interop.CleanupRemoteBuffers();
                 HisQuickHistory.Win32Helper.CleanupRemoteBuffers();
+                HisStats.Win32Helper.CleanupRemoteBuffers();
                 if (_hook != null) _hook.Dispose();
                 if (_saveFeedbackTimer != null)
                 {

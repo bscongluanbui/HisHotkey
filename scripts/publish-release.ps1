@@ -30,7 +30,7 @@ $asmText = $asmText -replace 'AssemblyFileVersion\("[^"]+"\)', "AssemblyFileVers
 Set-Content -Path $asmPath -Value $asmText -Encoding UTF8 -NoNewline
 
 Write-Host "2. Dung tien trinh cu & bien dich Release..."
-Stop-Process -Name "HisHotkey", "HisQuickHistory" -Force -ErrorAction SilentlyContinue
+Stop-Process -Name "HisHotkey", "HisQuickHistory", "HisStats" -Force -ErrorAction SilentlyContinue
 $msbuild = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\MSBuild.exe"
 if (-not (Test-Path $msbuild)) {
     $msbuild = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\MSBuild.exe"
@@ -44,6 +44,7 @@ if ($p.ExitCode -ne 0) { throw "Self-test that bai ($($p.ExitCode)). Huy phat ha
 
 Write-Host "4. Tinh SHA-256 & tao version.json..."
 if (-not (Test-Path $updatesDir)) { New-Item -ItemType Directory -Path $updatesDir | Out-Null }
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $sha = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
 $manifest = [ordered]@{
     version = $clean
@@ -52,13 +53,21 @@ $manifest = [ordered]@{
     releaseNotes = $Notes
     publishedAt = (Get-Date).ToUniversalTime().ToString("o")
 }
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding UTF8
+$manifestJson = $manifest | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson, $utf8NoBom)
 
 Write-Host "5. Xuat ban GitHub Release $tag..."
 $gh = "gh"
 $pluginGh = Join-Path $env:USERPROFILE ".gemini\config\plugins\github\skills\github\scripts\gh.cmd"
 if (Test-Path $pluginGh) { $gh = $pluginGh }
-& $gh release create $tag $exePath $manifestPath -R $Repo --title "HisHotkey $tag" --notes $Notes
-if ($LASTEXITCODE -ne 0) { throw "Tao GitHub Release that bai ($LASTEXITCODE)." }
+$notesPath = Join-Path $env:TEMP ("hishotkey_notes_" + [Guid]::NewGuid().ToString("N") + ".md")
+try {
+    [System.IO.File]::WriteAllText($notesPath, $Notes, $utf8NoBom)
+    & $gh release create $tag $exePath $manifestPath -R $Repo --target main --title "HisHotkey $tag" --notes-file $notesPath
+    if ($LASTEXITCODE -ne 0) { throw "Tao GitHub Release that bai ($LASTEXITCODE)." }
+}
+finally {
+    if (Test-Path $notesPath) { Remove-Item -Path $notesPath -Force -ErrorAction SilentlyContinue }
+}
 
 Write-Host "HOAN TAT! Endpoint: https://github.com/$Repo/releases/latest/download/version.json"

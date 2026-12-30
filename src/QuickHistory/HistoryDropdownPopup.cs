@@ -38,6 +38,15 @@ namespace HisQuickHistory
         private int _hoverRowIdx = -1;
         private bool _hoverRowDetail = false;
 
+        // Cached drawing fonts
+        private readonly Font _fTab = new Font("Segoe UI", 8F, FontStyle.Bold);
+        private readonly Font _fEmpty = new Font("Segoe UI", 8.25F, FontStyle.Italic);
+        private readonly Font _fBadge = new Font("Segoe UI", 7F, FontStyle.Bold);
+        private readonly Font _fDate = new Font("Segoe UI", 8F, FontStyle.Bold);
+        private readonly Font _fSvc = new Font("Segoe UI", 8.25F, FontStyle.Regular);
+        private readonly Font _fDet = new Font("Segoe UI", 7.25F, FontStyle.Bold);
+        private readonly Font _fDiv = new Font("Segoe UI", 7.5F, FontStyle.Bold);
+
         public event Action<CdhaRecord, bool> RecordSelected;
         public event Action<CdhaRecord> OpenDetailRequested;
         public event Action RefreshRequested;
@@ -119,12 +128,8 @@ namespace HisQuickHistory
             string tab1Txt = badge + " (" + primaryCnt + (relCnt > 0 ? "+" + relCnt : "") + ")";
             string tab2Txt = "Tất cả CĐHA (" + _buckets.AllRecords.Count + ")";
 
-            int w1, w2;
-            using (Font tf = new Font("Segoe UI", 8F, FontStyle.Bold))
-            {
-                w1 = Math.Max(S(78), TextRenderer.MeasureText(tab1Txt, tf).Width + S(16));
-                w2 = Math.Max(S(112), TextRenderer.MeasureText(tab2Txt, tf).Width + S(16));
-            }
+            int w1 = Math.Max(S(78), TextRenderer.MeasureText(tab1Txt, _fTab).Width + S(16));
+            int w2 = Math.Max(S(112), TextRenderer.MeasureText(tab2Txt, _fTab).Width + S(16));
             _tabPrimaryRect = new Rectangle(pad, tabY, w1, tabH);
             _tabAllRect = new Rectangle(_tabPrimaryRect.Right + S(5), tabY, w2, tabH);
 
@@ -289,12 +294,9 @@ namespace HisQuickHistory
             string tab1Txt = badge + " (" + primaryCnt + (relCnt > 0 ? "+" + relCnt : "") + ")";
             string tab2Txt = "Tất cả CĐHA (" + _buckets.AllRecords.Count + ")";
 
-            using (Font tf = new Font("Segoe UI", 8F, FontStyle.Bold))
-            {
-                DrawHeaderTab(g, _tabPrimaryRect, tab1Txt, !_showAll, _hoverHeaderBtn == 1, tf);
-                DrawHeaderTab(g, _tabAllRect, tab2Txt, _showAll, _hoverHeaderBtn == 2, tf);
-                DrawRefreshBtn(g, _btnRefreshRect, _hoverHeaderBtn == 3, tf);
-            }
+            DrawHeaderTab(g, _tabPrimaryRect, tab1Txt, !_showAll, _hoverHeaderBtn == 1, _fTab);
+            DrawHeaderTab(g, _tabAllRect, tab2Txt, _showAll, _hoverHeaderBtn == 2, _fTab);
+            DrawRefreshBtn(g, _btnRefreshRect, _hoverHeaderBtn == 3, _fTab);
 
             // List region
             g.SetClip(new Rectangle(1, _headerHeight, width - 2, Math.Max(1, height - _headerHeight - 1)));
@@ -304,24 +306,16 @@ namespace HisQuickHistory
                 string emptyMsg = (!_showAll && _buckets.AllRecords.Count > 0)
                     ? "Không có lịch sử cùng nhóm (" + badge + "). Bấm 'Tất cả CĐHA (" + _buckets.AllRecords.Count + ")' để xem."
                     : "Bệnh nhân chưa có lịch sử CĐHA/TDCN nào.";
-                using (Font ef = new Font("Segoe UI", 8.25F, FontStyle.Italic))
-                {
-                    TextRenderer.DrawText(
-                        g,
-                        emptyMsg,
-                        ef,
-                        new Rectangle(S(10), _headerHeight + S(6), width - S(20), Math.Max(S(24), height - _headerHeight - S(12))),
-                        Color.FromArgb(100, 116, 139),
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-                }
+                TextRenderer.DrawText(
+                    g,
+                    emptyMsg,
+                    _fEmpty,
+                    new Rectangle(S(10), _headerHeight + S(6), width - S(20), Math.Max(S(24), height - _headerHeight - S(12))),
+                    Color.FromArgb(100, 116, 139),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
             }
             else
             {
-                using (Font fBadge = new Font("Segoe UI", 7F, FontStyle.Bold))
-                using (Font fDate = new Font("Segoe UI", 8F, FontStyle.Bold))
-                using (Font fSvc = new Font("Segoe UI", 8.25F, FontStyle.Regular))
-                using (Font fDet = new Font("Segoe UI", 7.25F, FontStyle.Bold))
-                using (Font fDiv = new Font("Segoe UI", 7.5F, FontStyle.Bold))
                 using (Pen rowSep = new Pen(Color.FromArgb(226, 232, 240), 1f))
                 {
                     for (int i = 0; i < _items.Count; i++)
@@ -339,7 +333,7 @@ namespace HisQuickHistory
                             TextRenderer.DrawText(
                                 g,
                                 it.DividerText,
-                                fDiv,
+                                _fDiv,
                                 new Rectangle(S(10), r.Top, r.Width - S(16), r.Height),
                                 Color.FromArgb(71, 85, 105),
                                 TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
@@ -368,7 +362,7 @@ namespace HisQuickHistory
                         TextRenderer.DrawText(
                             g,
                             rec.ShortDateText,
-                            fDate,
+                            _fDate,
                             dateRc,
                             Color.FromArgb(15, 23, 42),
                             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
@@ -376,7 +370,7 @@ namespace HisQuickHistory
 
                         // Dynamic modality pill sized to its label text (handles [FAV] up to [SA mạch máu chi dưới])
                         string mTxt = ModalityClassifier.GetRecordBadge(rec);
-                        int pillW = Math.Max(S(36), Math.Min(S(138), TextRenderer.MeasureText(mTxt, fBadge).Width + S(10)));
+                        int pillW = Math.Max(S(36), Math.Min(S(138), TextRenderer.MeasureText(mTxt, _fBadge).Width + S(10)));
                         int pillH = S(17);
                         Rectangle pillRc = new Rectangle(x, r.Top + (r.Height - pillH) / 2, pillW, pillH);
                         using (GraphicsPath pp = CreateRoundRect(pillRc, S(3)))
@@ -385,7 +379,7 @@ namespace HisQuickHistory
                         TextRenderer.DrawText(
                             g,
                             mTxt,
-                            fBadge,
+                            _fBadge,
                             pillRc,
                             Color.White,
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
@@ -405,7 +399,7 @@ namespace HisQuickHistory
                         TextRenderer.DrawText(
                             g,
                             "Chi tiết",
-                            fDet,
+                            _fDet,
                             detRc,
                             detHot ? Color.White : Color.FromArgb(3, 105, 161),
                             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
@@ -417,7 +411,7 @@ namespace HisQuickHistory
                         TextRenderer.DrawText(
                             g,
                             svcText,
-                            fSvc,
+                            _fSvc,
                             svcRc,
                             Color.FromArgb(30, 41, 59),
                             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
@@ -479,10 +473,17 @@ namespace HisQuickHistory
             TextRenderer.DrawText(g, "↻", font, rc, Color.FromArgb(30, 41, 59), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
 
-        private static GraphicsPath CreateRoundRect(Rectangle rect, int radius)
+        internal static GraphicsPath CreateRoundRect(Rectangle rect, int radius)
         {
             GraphicsPath path = new GraphicsPath();
-            int d = Math.Max(2, radius * 2);
+            int maxD = Math.Min(rect.Width, rect.Height);
+            if (radius <= 0 || maxD < 2)
+            {
+                if (rect.Width > 0 && rect.Height > 0)
+                    path.AddRectangle(rect);
+                return path;
+            }
+            int d = Math.Min(radius * 2, maxD);
             path.AddArc(rect.X, rect.Y, d, d, 180, 90);
             path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
             path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
@@ -621,6 +622,21 @@ namespace HisQuickHistory
                     }
                 }
             }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _fTab.Dispose();
+                _fEmpty.Dispose();
+                _fBadge.Dispose();
+                _fDate.Dispose();
+                _fSvc.Dispose();
+                _fDet.Dispose();
+                _fDiv.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 }

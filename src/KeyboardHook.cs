@@ -83,6 +83,8 @@ namespace HisHotkey
         private int _lastSaveAssistTick = 0;
 
         public bool IsRecordingHotkey { get; set; }
+        public bool IsInstalled { get { return _hookId != IntPtr.Zero; } }
+        public int LastInstallError { get; private set; }
         public event EventHandler<HotkeyEventArgs> HotkeyTriggered;
         public event EventHandler<SaveAssistEventArgs> SaveAssistTriggered;
 
@@ -99,6 +101,7 @@ namespace HisHotkey
             using (ProcessModule curModule = curProcess.MainModule)
             {
                 _hookId = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, GetModuleHandle(curModule.ModuleName), 0);
+                LastInstallError = (_hookId == IntPtr.Zero) ? Marshal.GetLastWin32Error() : 0;
             }
         }
 
@@ -111,70 +114,87 @@ namespace HisHotkey
             }
         }
 
+        public static int ExtractMessageId(IntPtr wParam)
+        {
+            return unchecked((int)wParam.ToInt64());
+        }
+
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0 && !_disposed && !IsRecordingHotkey && _config.MasterEnabled && (_config.HotkeyEnabled || _config.SaveAssistEnabled))
+            try
             {
-                int msg = wParam.ToInt32();
-                if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
+                if (nCode >= 0 && !_disposed && !IsRecordingHotkey && _config.MasterEnabled && (_config.HotkeyEnabled || _config.SaveAssistEnabled))
                 {
-                    KBDLLHOOKSTRUCT kb = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-                    Keys key = (Keys)kb.vkCode;
-
-                    // Ignore bare modifiers
-                    if (!IsModifierKey(key))
+                    int msg = ExtractMessageId(wParam);
+                    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
                     {
-                        Keys mods = GetCurrentModifiers();
-                        bool matchPrint = _config.HotkeyEnabled && (key == (Keys)_config.HotkeySignPrintKey && mods == (Keys)_config.HotkeySignPrintModifiers);
-                        bool matchOnly = _config.HotkeyEnabled && (key == (Keys)_config.HotkeySignOnlyKey && mods == (Keys)_config.HotkeySignOnlyModifiers);
-                        bool matchKeepPopup = _config.HotkeyEnabled && (key == (Keys)_config.HotkeySignKeepPopupKey && mods == (Keys)_config.HotkeySignKeepPopupModifiers);
+                        KBDLLHOOKSTRUCT kb = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                        Keys key = (Keys)kb.vkCode;
 
-                        if (matchPrint || matchOnly || matchKeepPopup)
+                        // Ignore bare modifiers
+                        if (!IsModifierKey(key))
                         {
-                            IntPtr fg = Win32Interop.GetForegroundWindow();
-                            if (fg != IntPtr.Zero)
+                            Keys mods = GetCurrentModifiers();
+                            bool matchPrint = _config.HotkeyEnabled && (key == (Keys)_config.HotkeySignPrintKey && mods == (Keys)_config.HotkeySignPrintModifiers);
+                            bool matchOnly = _config.HotkeyEnabled && (key == (Keys)_config.HotkeySignOnlyKey && mods == (Keys)_config.HotkeySignOnlyModifiers);
+                            bool matchKeepPopup = _config.HotkeyEnabled && (key == (Keys)_config.HotkeySignKeepPopupKey && mods == (Keys)_config.HotkeySignKeepPopupModifiers);
+
+                            if (matchPrint || matchOnly || matchKeepPopup)
                             {
-                                int pid = Win32Interop.GetWindowPid(fg);
-                                if (Win32Interop.IsHisProcessFast(pid))
-                                {
-                                    EventHandler<HotkeyEventArgs> handler = HotkeyTriggered;
-                                    if (handler != null)
-                                    {
-                                        HotkeyAction action = matchPrint
-                                            ? HotkeyAction.SignAndPrint
-                                            : (matchKeepPopup ? HotkeyAction.SignAndKeepPopup : HotkeyAction.SignOnly);
-                                        HotkeyEventArgs args = new HotkeyEventArgs(fg, pid, action);
-                                        ThreadPool.QueueUserWorkItem(delegate { handler(this, args); });
-                                    }
-                                    return (IntPtr)1;
-                                }
-                            }
-                        }
-                        else if (_config.SaveAssistEnabled && key == Keys.S && mods == Keys.Control)
-                        {
-                            int now = Environment.TickCount;
-                            if (unchecked(now - _lastSaveAssistTick) >= 250)
-                            {
-                                _lastSaveAssistTick = now;
                                 IntPtr fg = Win32Interop.GetForegroundWindow();
                                 if (fg != IntPtr.Zero)
                                 {
                                     int pid = Win32Interop.GetWindowPid(fg);
                                     if (Win32Interop.IsHisProcessFast(pid))
                                     {
-                                        EventHandler<SaveAssistEventArgs> handler = SaveAssistTriggered;
+                                        EventHandler<HotkeyEventArgs> handler = HotkeyTriggered;
                                         if (handler != null)
                                         {
-                                            SaveAssistEventArgs args = new SaveAssistEventArgs(fg, pid);
-                                            ThreadPool.QueueUserWorkItem(delegate { handler(this, args); });
+                                            HotkeyAction action = matchPrint
+                                                ? HotkeyAction.SignAndPrint
+                                                : (matchKeepPopup ? HotkeyAction.SignAndKeepPopup : HotkeyAction.SignOnly);
+                                            HotkeyEventArgs args = new HotkeyEventArgs(fg, pid, action);
+                                            ThreadPool.QueueUserWorkItem(delegate
+                                            {
+                                                try { handler(this, args); } catch { }
+                                            });
                                         }
+                                        return (IntPtr)1;
                                     }
                                 }
                             }
-                            // Fall through to CallNextHookEx so eHospital receives Ctrl+S normally
+                            else if (_config.SaveAssistEnabled && key == Keys.S && mods == Keys.Control)
+                            {
+                                int now = Environment.TickCount;
+                                if (unchecked(now - _lastSaveAssistTick) >= 250)
+                                {
+                                    _lastSaveAssistTick = now;
+                                    IntPtr fg = Win32Interop.GetForegroundWindow();
+                                    if (fg != IntPtr.Zero)
+                                    {
+                                        int pid = Win32Interop.GetWindowPid(fg);
+                                        if (Win32Interop.IsHisProcessFast(pid))
+                                        {
+                                            EventHandler<SaveAssistEventArgs> handler = SaveAssistTriggered;
+                                            if (handler != null)
+                                            {
+                                                SaveAssistEventArgs args = new SaveAssistEventArgs(fg, pid);
+                                                ThreadPool.QueueUserWorkItem(delegate
+                                                {
+                                                    try { handler(this, args); } catch { }
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                                // Fall through to CallNextHookEx so eHospital receives Ctrl+S normally
+                            }
                         }
                     }
                 }
+            }
+            catch
+            {
             }
             return CallNextHookEx(_hookId, nCode, wParam, lParam);
         }

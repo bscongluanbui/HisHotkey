@@ -98,6 +98,7 @@ namespace HisHotkey
         public const uint MEM_COMMIT = 0x1000;
         public const uint MEM_RELEASE = 0x8000;
         public const uint PAGE_READWRITE = 0x04;
+        public const uint GW_OWNER = 4;
         public const uint MB_OK = 0x00000000;
         public const uint MB_ICONERROR = 0x00000010;
         public const uint MB_ICONINFORMATION = 0x00000040;
@@ -109,9 +110,14 @@ namespace HisHotkey
         public static readonly uint WM_SHOW_EXISTING_INSTANCE = RegisterWindowMessage("WM_HISHOTKEY_SHOW_EXISTING");
 
         private static readonly ConcurrentDictionary<int, bool> _hisPidCache = new ConcurrentDictionary<int, bool>();
+        private static readonly ConcurrentDictionary<int, long> _nonHisFastCache = new ConcurrentDictionary<int, long>();
         private static readonly ConcurrentDictionary<int, RemoteBufferEntry> _remoteBuffers = new ConcurrentDictionary<int, RemoteBufferEntry>();
         private static readonly int _currentPid = Process.GetCurrentProcess().Id;
-        private static int _focusWorkerBusy = 0;
+        private static readonly object _focusWorkerLock = new object();
+        private static long _focusWorkerGen = 0;
+        private static bool _focusWorkerActive = false;
+        private static uint _focusWorkerTargetThread = 0;
+        private static int _focusWorkerTargetPid = 0;
 
         private class RemoteBufferEntry
         {
@@ -162,6 +168,18 @@ namespace HisHotkey
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        public static IntPtr GetOwnerRootWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return IntPtr.Zero;
+            IntPtr owner = GetWindow(hwnd, GW_OWNER);
+            if (owner == IntPtr.Zero || !IsWindow(owner)) return IntPtr.Zero;
+            IntPtr root = GetAncestor(owner, GA_ROOT);
+            return (root != IntPtr.Zero && IsWindow(root)) ? root : owner;
+        }
 
         [DllImport("user32.dll")]
         public static extern int GetDlgCtrlID(IntPtr hWnd);
@@ -311,6 +329,12 @@ namespace HisHotkey
         public static void ClearPidCache()
         {
             _hisPidCache.Clear();
+            _nonHisFastCache.Clear();
+        }
+
+        public static bool HasPidCacheEntry(int pid)
+        {
+            return _hisPidCache.ContainsKey(pid);
         }
 
         public static string GetProcessImagePathFast(int pid)
@@ -372,6 +396,11 @@ namespace HisHotkey
             if (_hisPidCache.TryGetValue(pid, out cached))
                 return cached;
 
+            long nowTicks = DateTime.UtcNow.Ticks;
+            long nonHisExp;
+            if (_nonHisFastCache.TryGetValue(pid, out nonHisExp) && nowTicks < nonHisExp)
+                return false;
+
             string imgPath = GetProcessImagePathFast(pid);
             if (string.IsNullOrEmpty(imgPath))
                 return false;
@@ -387,7 +416,19 @@ namespace HisHotkey
                 return false;
             }
 
-            _hisPidCache[pid] = match;
+            // Never cache false into _hisPidCache: IsHisProcess(pid, true) may still match via FileVersionInfo.
+            if (match)
+            {
+                _hisPidCache[pid] = true;
+                long dummy;
+                _nonHisFastCache.TryRemove(pid, out dummy);
+            }
+            else
+            {
+                if (_nonHisFastCache.Count >= 64)
+                    _nonHisFastCache.Clear();
+                _nonHisFastCache[pid] = nowTicks + TimeSpan.FromSeconds(10).Ticks;
+            }
             return match;
         }
 
@@ -443,6 +484,7 @@ namespace HisHotkey
                 return false;
             }
 
+            // Never cache false when allowVersionInfoFallback is false: IsHisProcess(pid, true) may still match via FileVersionInfo.
             if (match || allowVersionInfoFallback)
                 _hisPidCache[pid] = match;
             return match;
@@ -1041,9 +1083,27 @@ namespace HisHotkey
                 }
             }
 
-            // Never allow two FocusAttachWorker threads to attach to the same UI thread concurrently
-            if (Interlocked.CompareExchange(ref _focusWorkerBusy, 1, 0) != 0)
-                return false;
+            // Never allow two FocusAttachWorker threads to attach to the same UI thread concurrently;
+            // auto-recover if a previously stuck target process has exited or restarted.
+            long myGen;
+            lock (_focusWorkerLock)
+            {
+                if (_focusWorkerActive)
+                {
+                    if (_focusWorkerTargetPid > 0 && !IsProcessAliveFast(_focusWorkerTargetPid))
+                    {
+                        _focusWorkerActive = false;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+                myGen = ++_focusWorkerGen;
+                _focusWorkerActive = true;
+                _focusWorkerTargetThread = targetThread;
+                _focusWorkerTargetPid = unchecked((int)targetPid);
+            }
 
             bool changed = false;
             bool done = false;
@@ -1074,7 +1134,11 @@ namespace HisHotkey
                 {
                     if (attached)
                         AttachThreadInput(workerThread, targetThread, false);
-                    Interlocked.Exchange(ref _focusWorkerBusy, 0);
+                    lock (_focusWorkerLock)
+                    {
+                        if (_focusWorkerGen == myGen)
+                            _focusWorkerActive = false;
+                    }
                 }
             });
             focusWorker.IsBackground = true;
