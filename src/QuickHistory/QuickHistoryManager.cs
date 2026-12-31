@@ -67,6 +67,7 @@ namespace HisQuickHistory
         private int _selectedIndex = 0;
         private bool _userExpandedInCollapsedMode = false;
         private bool _userCollapsedCurrentCase = false;
+        private bool _overlayOpenedOnlyForResize = false;
         private bool _isLoading = false;
         private string _lastStatusMsg = "";
         private CancellationTokenSource _fetchCts;
@@ -751,12 +752,66 @@ namespace HisQuickHistory
                     AppendLog("Đã lưu độ rộng mới (" + _config.BarCustomWidth + " px) cho thanh bệnh sử nhanh.");
             };
             _bar.ResetLayoutRequested += ResetAllCustomLayoutAndRefresh;
+            _bar.ResizeOverlayWidthRequested += delegate
+            {
+                if (_overlay.EditMode == FloatingEditMode.ResizeWidth)
+                {
+                    _overlay.CancelEditMode();
+                    return;
+                }
+                _bar.CancelEditMode();
+                _bar.CloseMenu();
+                _overlay.CloseMenu();
+                _dropdown.HidePopup();
+                _popupWatchTimer.Stop();
+
+                ActiveCaseContext ctx = _activeCtx;
+                if (ctx == null) return;
+
+                _overlayOpenedOnlyForResize = !_overlay.IsShowing;
+                if (!_overlay.IsShowing)
+                {
+                    if (GetActiveList().Count > 0)
+                    {
+                        PushOverlayData();
+                    }
+                    else
+                    {
+                        _overlay.SetRecord(
+                            null,
+                            0,
+                            0,
+                            _showAllInOverlay,
+                            _currentBuckets.AllRecords.Count,
+                            "Đang điều chỉnh độ rộng ô kết luận.\nKéo mép trái / phải / dưới rồi thả chuột để lưu (ESC để hủy).");
+                    }
+                    _overlay.ShowAt(ctx.OverlayCardRect.ToRectangle(), ctx.HisHwnd);
+                }
+
+                _overlay.BeginResizeWidthMode();
+                SyncSelfFloatingHandlesOnUi();
+                UpdateBarUi();
+            };
 
             _bar.DisplayModeSelected += SetDisplayMode;
             _bar.BackdropStyleSelected += SetBackdropStyle;
 
             _overlay.MenuVisibilityChanged += SyncSelfFloatingHandlesOnUi;
-            _overlay.EditStateChanged += delegate { SyncSelfFloatingHandlesOnUi(); };
+            _overlay.EditStateChanged += delegate
+            {
+                _bar.IsOverlayResizing = (_overlay.EditMode == FloatingEditMode.ResizeWidth);
+                if (_overlay.EditMode == FloatingEditMode.None && _overlayOpenedOnlyForResize)
+                {
+                    _overlayOpenedOnlyForResize = false;
+                    PushOverlayData();
+                    if (_activeCtx != null && ShouldShowOverlayForActiveCase())
+                        _overlay.ShowAt(_activeCtx.OverlayCardRect.ToRectangle(), _activeCtx.HisHwnd);
+                    else
+                        _overlay.HideOverlay();
+                }
+                SyncSelfFloatingHandlesOnUi();
+                UpdateBarUi();
+            };
             _overlay.BackdropStyleSelected += SetBackdropStyle;
             _overlay.LayoutCommitted += delegate(Rectangle rc, bool moved, bool resized)
             {
@@ -782,13 +837,36 @@ namespace HisQuickHistory
 
                 if (ctx != null)
                 {
-                    ctx.OverlayCardRect = new Win32Helper.RECT
+                    if (resized && !moved && !_config.HasCustomOverlayPosition)
                     {
-                        Left = rc.Left,
-                        Top = rc.Top,
-                        Right = rc.Right,
-                        Bottom = rc.Bottom
-                    };
+                        int cardRight = _config.HasCustomBarPosition
+                            ? ctx.AnchorBarRect.Right
+                            : (ctx.PnlMoTaRect.Right - (int)Math.Round(6 * scale));
+                        int cardW = rc.Width;
+                        int cardH = rc.Height;
+                        Rectangle wa = Screen.FromRectangle(rc).WorkingArea;
+                        int cx = Math.Max(wa.Left + 4, Math.Min(wa.Right - cardW - 4, cardRight - cardW));
+                        int cy = Math.Max(wa.Top + 4, Math.Min(wa.Bottom - cardH - 4, rc.Top));
+                        ctx.OverlayCardRect = new Win32Helper.RECT
+                        {
+                            Left = cx,
+                            Top = cy,
+                            Right = cx + cardW,
+                            Bottom = cy + cardH
+                        };
+                        if (_overlay.IsShowing)
+                            _overlay.ShowAt(ctx.OverlayCardRect.ToRectangle(), ctx.HisHwnd);
+                    }
+                    else
+                    {
+                        ctx.OverlayCardRect = new Win32Helper.RECT
+                        {
+                            Left = rc.Left,
+                            Top = rc.Top,
+                            Right = rc.Right,
+                            Bottom = rc.Bottom
+                        };
+                    }
                 }
                 if (moved && resized)
                     AppendLog("Đã lưu vị trí & kích thước mới (" + _config.OverlayCustomWidth + "×" + _config.OverlayCustomHeight + " px) cho ô kết luận.");
@@ -1158,6 +1236,7 @@ namespace HisQuickHistory
                 _selectedIndex = 0;
                 _userCollapsedCurrentCase = false;
                 _userExpandedInCollapsedMode = false;
+                _overlayOpenedOnlyForResize = false;
                 _lastStatusMsg = "";
                 _dropdown.HidePopup();
                 _popupWatchTimer.Stop();
@@ -1195,24 +1274,7 @@ namespace HisQuickHistory
             UpdateBarUi();
             _bar.ShowAt(ctx.AnchorBarRect.ToRectangle(), ctx.HisHwnd);
 
-            bool shouldShowOverlay = false;
-            if (_config.DisplayMode == HistoryDisplayMode.AlwaysOpen)
-            {
-                if (!_userCollapsedCurrentCase)
-                {
-                    shouldShowOverlay = _userExpandedInCollapsedMode ||
-                        (_loadedCaseKey == ctx.CaseKey &&
-                         (_currentBuckets.PrimaryMatches.Count > 0 ||
-                          (_showAllInOverlay && _currentBuckets.AllRecords.Count > 0)));
-                }
-            }
-            else if (_config.DisplayMode == HistoryDisplayMode.Collapsed)
-            {
-                shouldShowOverlay = _userExpandedInCollapsedMode;
-            }
-
-            if (_dropdown.IsShowing)
-                shouldShowOverlay = false;
+            bool shouldShowOverlay = ShouldShowOverlayForActiveCase();
 
             if (shouldShowOverlay)
             {
@@ -1225,6 +1287,27 @@ namespace HisQuickHistory
             }
 
             SyncSelfFloatingHandlesOnUi();
+        }
+
+        private bool ShouldShowOverlayForActiveCase()
+        {
+            ActiveCaseContext ctx = _activeCtx;
+            if (ctx == null || _dropdown.IsShowing)
+                return false;
+            if (_config.DisplayMode == HistoryDisplayMode.AlwaysOpen)
+            {
+                if (_userCollapsedCurrentCase)
+                    return false;
+                return _userExpandedInCollapsedMode ||
+                    (_loadedCaseKey == ctx.CaseKey &&
+                     (_currentBuckets.PrimaryMatches.Count > 0 ||
+                      (_showAllInOverlay && _currentBuckets.AllRecords.Count > 0)));
+            }
+            if (_config.DisplayMode == HistoryDisplayMode.Collapsed)
+            {
+                return _userExpandedInCollapsedMode;
+            }
+            return false;
         }
 
         private void OnDebounceTick(object sender, EventArgs e)
@@ -1330,21 +1413,7 @@ namespace HisQuickHistory
                         PushOverlayData();
                         if (_activeCtx != null && !_dropdown.IsShowing)
                         {
-                            bool showNow = false;
-                            if (_config.DisplayMode == HistoryDisplayMode.AlwaysOpen)
-                            {
-                                if (!_userCollapsedCurrentCase)
-                                {
-                                    showNow = _userExpandedInCollapsedMode ||
-                                        (_loadedCaseKey == _activeCtx.CaseKey &&
-                                         (_currentBuckets.PrimaryMatches.Count > 0 ||
-                                          (_showAllInOverlay && _currentBuckets.AllRecords.Count > 0)));
-                                }
-                            }
-                            else if (_config.DisplayMode == HistoryDisplayMode.Collapsed)
-                            {
-                                showNow = _userExpandedInCollapsedMode;
-                            }
+                            bool showNow = ShouldShowOverlayForActiveCase();
 
                             bool occluded = (_isHostOccludingRect != null && _isHostOccludingRect(_activeCtx.HisHwnd, _activeCtx.AnchorBarRect.ToRectangle()));
                             if (showNow && !occluded)
@@ -1479,6 +1548,7 @@ namespace HisQuickHistory
 
         private void HideAllFloating()
         {
+            _overlayOpenedOnlyForResize = false;
             _popupWatchTimer.Stop();
             _bar.CloseMenu();
             _overlay.CloseMenu();

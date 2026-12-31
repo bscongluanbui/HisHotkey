@@ -349,14 +349,14 @@ namespace HisQuickHistory
             _lastScreenPos = new Point(finalBounds.X, finalBounds.Y);
             if (_showing) RenderLayered();
 
-            Action hEdit = EditStateChanged;
-            if (hEdit != null) hEdit();
-
             if (moved || resized)
             {
                 Action<Rectangle, bool, bool> hCommit = LayoutCommitted;
                 if (hCommit != null) hCommit(finalBounds, moved, resized);
             }
+
+            Action hEdit = EditStateChanged;
+            if (hEdit != null) hEdit();
         }
 
         private void OnEditWatchTick(object sender, EventArgs e)
@@ -385,7 +385,7 @@ namespace HisQuickHistory
             {
                 if ((Win32Helper.GetAsyncKeyState(0x0D) & 0x8001) != 0)
                 {
-                    bool moved = (curBounds.Left != _preEditBounds.Left || curBounds.Top != _preEditBounds.Top);
+                    bool moved = _config.HasCustomOverlayPosition && (curBounds.Left != _preEditBounds.Left || curBounds.Top != _preEditBounds.Top);
                     bool resized = (curBounds.Width != _preEditBounds.Width || curBounds.Height != _preEditBounds.Height);
                     CommitAndExitEditMode(curBounds, moved, resized);
                     return;
@@ -393,7 +393,7 @@ namespace HisQuickHistory
                 bool clicked = ((Win32Helper.GetAsyncKeyState(Win32Helper.VK_LBUTTON) | Win32Helper.GetAsyncKeyState(Win32Helper.VK_RBUTTON)) & 0x8001) != 0;
                 if (clicked && !curBounds.Contains(Cursor.Position))
                 {
-                    bool moved = (curBounds.Left != _preEditBounds.Left || curBounds.Top != _preEditBounds.Top);
+                    bool moved = _config.HasCustomOverlayPosition && (curBounds.Left != _preEditBounds.Left || curBounds.Top != _preEditBounds.Top);
                     bool resized = (curBounds.Width != _preEditBounds.Width || curBounds.Height != _preEditBounds.Height);
                     CommitAndExitEditMode(curBounds, moved, resized);
                 }
@@ -617,7 +617,9 @@ namespace HisQuickHistory
                 g.TextContrast = 1;
                 g.Clear(Color.Transparent);
 
-                int bgAlpha = ComputeEffectiveAlpha(cfg, hovered);
+                int bgAlpha = (_editMode != FloatingEditMode.None)
+                    ? Math.Max(205, ComputeEffectiveAlpha(cfg, true))
+                    : ComputeEffectiveAlpha(cfg, hovered);
                 bool useTextHalo = (bgAlpha < 105);
 
                 Color accent = (record != null)
@@ -1176,7 +1178,7 @@ namespace HisQuickHistory
                     _suppressNextClick = true;
                     if (_dragMoved)
                     {
-                        bool movedLeft = (_resizeEdge == 1);
+                        bool movedLeft = (_resizeEdge == 1) && _config.HasCustomOverlayPosition;
                         CommitAndExitEditMode(new Rectangle(_lastScreenPos.X, _lastScreenPos.Y, Width, Height), movedLeft, true);
                     }
                     else

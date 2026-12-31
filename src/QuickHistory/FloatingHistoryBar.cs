@@ -71,11 +71,13 @@ namespace HisQuickHistory
         public event Action EditStateChanged;
         public event Action<Rectangle, bool, bool> LayoutCommitted;
         public event Action ResetLayoutRequested;
+        public event Action ResizeOverlayWidthRequested;
         public event Action<HistoryDisplayMode> DisplayModeSelected;
         public event Action<OverlayBackdropStyle> BackdropStyleSelected;
 
         public FloatingEditMode EditMode { get { return _editMode; } }
         public bool IsInteracting { get { return _editMode != FloatingEditMode.None || _isDragging; } }
+        public bool IsOverlayResizing { get; set; }
 
         private float DpiScale
         {
@@ -164,8 +166,14 @@ namespace HisQuickHistory
 
             _miMove = new ToolStripMenuItem("→ Di chuyển vị trí");
             _miMove.Click += delegate { BeginMoveMode(); };
-            _miResizeWidth = new ToolStripMenuItem("↔ Điều chỉnh độ rộng");
-            _miResizeWidth.Click += delegate { BeginResizeWidthMode(); };
+            _miResizeWidth = new ToolStripMenuItem("↔ Điều chỉnh độ rộng ô kết luận");
+            _miResizeWidth.Click += delegate
+            {
+                CloseMenu();
+                CancelEditMode();
+                Action h = ResizeOverlayWidthRequested;
+                if (h != null) h();
+            };
             _miResetLayout = new ToolStripMenuItem("↺ Đặt lại vị trí && độ rộng mặc định");
             _miResetLayout.Click += delegate
             {
@@ -306,7 +314,7 @@ namespace HisQuickHistory
             _miCollapsed.Checked = (_config.DisplayMode == HistoryDisplayMode.Collapsed);
             _miOff.Checked = (_config.DisplayMode == HistoryDisplayMode.Off);
             _miMove.Checked = (_editMode == FloatingEditMode.Move);
-            _miResizeWidth.Checked = (_editMode == FloatingEditMode.ResizeWidth);
+            _miResizeWidth.Checked = IsOverlayResizing;
             _miResetLayout.Enabled = (_config.HasCustomBarPosition || _config.BarCustomWidth > 0 || _config.HasCustomOverlayPosition || _config.OverlayCustomWidth > 0 || _config.OverlayCustomHeight > 0);
             _miTransparent.Checked = (_config.BackdropStyle == OverlayBackdropStyle.Transparent);
             _miFrosted.Checked = (_config.BackdropStyle == OverlayBackdropStyle.FrostedGlass);
@@ -332,6 +340,11 @@ namespace HisQuickHistory
             Invalidate();
             Action h = EditStateChanged;
             if (h != null) h();
+        }
+
+        public void TriggerResizeWidthMenuForTest()
+        {
+            _miResizeWidth.PerformClick();
         }
 
         public void BeginResizeWidthMode()

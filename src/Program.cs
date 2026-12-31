@@ -2104,9 +2104,42 @@ namespace HisHotkey
                         1.0f, bottomCfg, out barClamp, out ovClamp);
                     bool flipClampOk = waX.Contains(barClamp.ToRectangle()) && waX.Contains(ovClamp.ToRectangle()) && ovClamp.Bottom <= barClamp.Top;
 
-                    // 5) FloatingHistoryBar & TransparentConclusionOverlay Move/Resize edit-mode transitions
+                    // 4b) OverlayCustomWidth/Height scales independently while bar stays default width and right-aligned
+                    HisQuickHistory.HistoryConfig ovSizeCfg = new HisQuickHistory.HistoryConfig
+                    {
+                        HasCustomBarPosition = true,
+                        BarOffsetX = -200,
+                        BarOffsetY = -19,
+                        BarCustomWidth = 0,
+                        HasCustomOverlayPosition = false,
+                        OverlayCustomWidth = 500,
+                        OverlayCustomHeight = 180
+                    };
+                    HisQuickHistory.Win32Helper.RECT barOv1x, ovSz1x, barOv2x, ovSz2x;
+                    HisQuickHistory.CdhaHistoryService.ComputeQuickHistoryLayout(
+                        hisX, waX, pnlX,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(), 0,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        1.0f, ovSizeCfg, out barOv1x, out ovSz1x);
+                    HisQuickHistory.CdhaHistoryService.ComputeQuickHistoryLayout(
+                        his2x, wa2x, pnl2x,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        false, new HisQuickHistory.Win32Helper.RECT(), 0,
+                        false, new HisQuickHistory.Win32Helper.RECT(),
+                        2.0f, ovSizeCfg, out barOv2x, out ovSz2x);
+                    bool ovScaleOk = (barOv1x.Width == 186) &&
+                                     (ovSz1x.Width == 500) && (ovSz1x.Height == 180) &&
+                                     (ovSz2x.Width == 1000) && (ovSz2x.Height == 360) &&
+                                     (ovSz1x.Right == barOv1x.Right);
+
+                    // 5) FloatingHistoryBar & TransparentConclusionOverlay Move/Resize edit-mode transitions & menu routing
                     HisQuickHistory.HistoryConfig editCfg = new HisQuickHistory.HistoryConfig();
                     bool editModeOk = false;
+                    bool resizeRouted = false;
+                    bool menuRouteOk = false;
                     using (HisQuickHistory.FloatingHistoryBar testBar = new HisQuickHistory.FloatingHistoryBar(editCfg))
                     using (HisQuickHistory.TransparentConclusionOverlay testOv = new HisQuickHistory.TransparentConclusionOverlay(editCfg))
                     {
@@ -2125,12 +2158,28 @@ namespace HisHotkey
                         bool o2 = testOv.IsInteracting && testOv.EditMode == HisQuickHistory.FloatingEditMode.ResizeWidth;
                         testOv.CancelEditMode();
                         bool o3 = !testOv.IsInteracting && testOv.EditMode == HisQuickHistory.FloatingEditMode.None;
+
+                        testBar.ResizeOverlayWidthRequested += delegate
+                        {
+                            resizeRouted = true;
+                            testOv.BeginResizeWidthMode();
+                            testBar.IsOverlayResizing = true;
+                        };
+                        testBar.TriggerResizeWidthMenuForTest();
+                        bool r1 = resizeRouted &&
+                                  testBar.EditMode == HisQuickHistory.FloatingEditMode.None &&
+                                  testOv.EditMode == HisQuickHistory.FloatingEditMode.ResizeWidth &&
+                                  testBar.IsOverlayResizing;
+                        testOv.CancelEditMode();
+                        bool r2 = testOv.EditMode == HisQuickHistory.FloatingEditMode.None;
+                        menuRouteOk = r1 && r2;
+
                         editModeOk = b1 && b2 && b3 && o1 && o2 && o3;
                     }
 
-                    test9gOk = cfgOk && usOk && xqOk && scaleOk && flipClampOk && editModeOk;
+                    test9gOk = cfgOk && usOk && xqOk && scaleOk && flipClampOk && ovScaleOk && editModeOk && menuRouteOk;
                     if (!test9gOk)
-                        report.AppendLine("  9g detail: cfg=" + cfgOk + " us=" + usOk + " xq=" + xqOk + " scale=" + scaleOk + " flipClamp=" + flipClampOk + " editMode=" + editModeOk);
+                        report.AppendLine("  9g detail: cfg=" + cfgOk + " us=" + usOk + " xq=" + xqOk + " scale=" + scaleOk + " flipClamp=" + flipClampOk + " ovScale=" + ovScaleOk + " editMode=" + editModeOk + " menuRoute=" + menuRouteOk);
                 }
                 catch (Exception ex9g)
                 {
