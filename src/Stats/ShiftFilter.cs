@@ -13,6 +13,33 @@ namespace HisStats
         public const string NightDuty = "Trực đêm (16:30-07:00)";
         public const string NonOffice = "Ngoài giờ + Trực đêm";
 
+        public const string UsBucketAll = "ALL";
+        public const string UsBucketDuty0To6 = "0_6";
+        public const string UsBucketAfter6To7 = "6_7";
+        public const string UsBucketOfficeAfter7 = "7_PLUS";
+        public const string UsBucketUnknown = "UNKNOWN";
+
+        public static string ClassifyUltrasoundDayTimeBucket(DateTime? approvedTime)
+        {
+            if (!approvedTime.HasValue)
+                return UsBucketUnknown;
+            int h = approvedTime.Value.Hour;
+            if (h >= 0 && h < 6)
+                return UsBucketDuty0To6;
+            if (h == 6)
+                return UsBucketAfter6To7;
+            return UsBucketOfficeAfter7;
+        }
+
+        public static string GetUltrasoundDayTimeBucketLabel(string bucket)
+        {
+            if (bucket == UsBucketDuty0To6) return "Giờ trực (0h-6h)";
+            if (bucket == UsBucketAfter6To7) return "Ngoài giờ (6h-7h)";
+            if (bucket == UsBucketOfficeAfter7) return "Hành chính (sau 7h)";
+            if (bucket == UsBucketUnknown) return "Không rõ giờ";
+            return "Tất cả khung giờ";
+        }
+
         public static string[] GetAllOptions()
         {
             return new string[] {

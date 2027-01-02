@@ -33,6 +33,12 @@ namespace HisHotkey
         private int _selectedTab = 0;
 
         // Tab bar & tab pages
+        private Panel _pnlHeader;
+        private Label _lblTitle;
+        private Panel _pnlUpdateBar;
+        private Label _lblVersion;
+        private Font _fontTitleNormal;
+        private Font _fontTitleCompact;
         private Panel _pnlTabBar;
         private Button _btnTabHotkey;
         private Button _btnTabHistory;
@@ -237,7 +243,6 @@ namespace HisHotkey
                 _startMinimized = false;
                 CreateHandle();
                 value = false;
-                ShowInTaskbar = false;
             }
             base.SetVisibleCore(value);
         }
@@ -262,21 +267,24 @@ namespace HisHotkey
             Icon = CreateAppIcon(_config.MasterEnabled);
 
             // Header bar
-            Panel pnlHeader = new Panel();
-            pnlHeader.Dock = DockStyle.Top;
-            pnlHeader.Height = S(72);
-            pnlHeader.Width = ClientSize.Width;
-            pnlHeader.BackColor = Color.FromArgb(15, 23, 42);
-            Controls.Add(pnlHeader);
+            _pnlHeader = new Panel();
+            _pnlHeader.Dock = DockStyle.Top;
+            _pnlHeader.Height = S(72);
+            _pnlHeader.Width = ClientSize.Width;
+            _pnlHeader.BackColor = Color.FromArgb(15, 23, 42);
+            Controls.Add(_pnlHeader);
 
-            Label lblTitle = new Label();
-            lblTitle.Text = "HIS Hotkey — Phím tắt • Bệnh sử • Thống kê";
-            lblTitle.Font = new Font("Segoe UI", 13.5F, FontStyle.Bold);
-            lblTitle.ForeColor = Color.White;
-            lblTitle.AutoSize = true;
-            lblTitle.Location = new Point(S(18), S(11));
-            lblTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            pnlHeader.Controls.Add(lblTitle);
+            _fontTitleNormal = new Font("Segoe UI", 13.5F, FontStyle.Bold);
+            _fontTitleCompact = new Font("Segoe UI", 10.5F, FontStyle.Bold);
+
+            _lblTitle = new Label();
+            _lblTitle.Text = "HIS Hotkey — Phím tắt • Bệnh sử • Thống kê";
+            _lblTitle.Font = _fontTitleNormal;
+            _lblTitle.ForeColor = Color.White;
+            _lblTitle.AutoSize = true;
+            _lblTitle.Location = new Point(S(18), S(11));
+            _lblTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            _pnlHeader.Controls.Add(_lblTitle);
 
             _lblConnection = new Label();
             _lblConnection.Text = "Đang dò cửa sổ eHospital...";
@@ -285,7 +293,7 @@ namespace HisHotkey
             _lblConnection.AutoSize = true;
             _lblConnection.Location = new Point(S(19), S(41));
             _lblConnection.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            pnlHeader.Controls.Add(_lblConnection);
+            _pnlHeader.Controls.Add(_lblConnection);
 
             _lblMasterBadge = new Label();
             _lblMasterBadge.Text = "ĐANG BẬT";
@@ -296,7 +304,7 @@ namespace HisHotkey
             _lblMasterBadge.Size = new Size(S(84), S(20));
             _lblMasterBadge.Location = new Point(ClientSize.Width - S(156), S(26));
             _lblMasterBadge.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            pnlHeader.Controls.Add(_lblMasterBadge);
+            _pnlHeader.Controls.Add(_lblMasterBadge);
 
             _tglMaster = new ToggleSwitch();
             _tglMaster.Size = new Size(S(48), S(24));
@@ -312,7 +320,7 @@ namespace HisHotkey
                 UpdateTrayAppearance();
                 AppendLog(_config.MasterEnabled ? "Đã BẬT toàn bộ phần mềm." : "Đã TẠM TẮT toàn bộ phần mềm.");
             };
-            pnlHeader.Controls.Add(_tglMaster);
+            _pnlHeader.Controls.Add(_tglMaster);
 
             // Tab navigation bar (2 separate tabs)
             _pnlTabBar = new Panel();
@@ -340,29 +348,29 @@ namespace HisHotkey
             _pnlTabBar.Controls.Add(_btnTabStats);
 
             // Global bottom version & update bar (always visible on both tabs without scrolling)
-            Panel pnlUpdateBar = new Panel();
-            pnlUpdateBar.Dock = DockStyle.Bottom;
-            pnlUpdateBar.Height = S(40);
-            pnlUpdateBar.Width = ClientSize.Width;
-            pnlUpdateBar.BackColor = Color.White;
-            pnlUpdateBar.Paint += delegate(object s, PaintEventArgs e)
+            _pnlUpdateBar = new Panel();
+            _pnlUpdateBar.Dock = DockStyle.Bottom;
+            _pnlUpdateBar.Height = S(40);
+            _pnlUpdateBar.Width = ClientSize.Width;
+            _pnlUpdateBar.BackColor = Color.White;
+            _pnlUpdateBar.Paint += delegate(object s, PaintEventArgs e)
             {
                 using (Pen pen = new Pen(Color.FromArgb(203, 213, 225)))
-                    e.Graphics.DrawLine(pen, 0, 0, pnlUpdateBar.Width, 0);
+                    e.Graphics.DrawLine(pen, 0, 0, _pnlUpdateBar.Width, 0);
             };
-            pnlUpdateBar.Resize += delegate { pnlUpdateBar.Invalidate(); };
-            Controls.Add(pnlUpdateBar);
+            _pnlUpdateBar.Resize += delegate { _pnlUpdateBar.Invalidate(); };
+            Controls.Add(_pnlUpdateBar);
 
-            Label lblVersion = new Label();
-            lblVersion.Text = "v" + AutoUpdateManager.CurrentVersionString;
-            lblVersion.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
-            lblVersion.ForeColor = Color.FromArgb(15, 23, 42);
-            lblVersion.AutoSize = true;
-            lblVersion.Location = new Point(S(16), S(11));
-            lblVersion.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            pnlUpdateBar.Controls.Add(lblVersion);
+            _lblVersion = new Label();
+            _lblVersion.Text = "v" + AutoUpdateManager.CurrentVersionString;
+            _lblVersion.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
+            _lblVersion.ForeColor = Color.FromArgb(15, 23, 42);
+            _lblVersion.AutoSize = true;
+            _lblVersion.Location = new Point(S(16), S(11));
+            _lblVersion.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            _pnlUpdateBar.Controls.Add(_lblVersion);
 
-            int verRight = lblVersion.Left + Math.Max(S(44), lblVersion.PreferredWidth) + S(8);
+            int verRight = _lblVersion.Left + Math.Max(S(44), _lblVersion.PreferredWidth) + S(8);
             _lblUpdateStatus = new Label();
             _lblUpdateStatus.Text = "• Tự tải ngầm & áp dụng khi mở lại";
             _lblUpdateStatus.UseMnemonic = false;
@@ -371,17 +379,17 @@ namespace HisHotkey
             _lblUpdateStatus.AutoSize = false;
             _lblUpdateStatus.AutoEllipsis = true;
             _lblUpdateStatus.Location = new Point(verRight, S(12));
-            _lblUpdateStatus.Size = new Size(Math.Max(S(80), pnlUpdateBar.Width - verRight - S(168)), S(18));
+            _lblUpdateStatus.Size = new Size(Math.Max(S(80), _pnlUpdateBar.Width - verRight - S(168)), S(18));
             _lblUpdateStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            pnlUpdateBar.Controls.Add(_lblUpdateStatus);
+            _pnlUpdateBar.Controls.Add(_lblUpdateStatus);
 
-            _btnCheckUpdate = CreateSecondaryButton("Kiểm tra cập nhật", pnlUpdateBar.Width - S(162), S(6), S(146), S(28));
+            _btnCheckUpdate = CreateSecondaryButton("Kiểm tra cập nhật", _pnlUpdateBar.Width - S(162), S(6), S(146), S(28));
             _btnCheckUpdate.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _fontUpdateRegular = new Font("Segoe UI", 8.75F, FontStyle.Regular);
             _fontUpdateBold = new Font("Segoe UI", 8.5F, FontStyle.Bold);
             _btnCheckUpdate.Font = _fontUpdateRegular;
             _btnCheckUpdate.Click += delegate { OnUpdateActionClicked(false); };
-            pnlUpdateBar.Controls.Add(_btnCheckUpdate);
+            _pnlUpdateBar.Controls.Add(_btnCheckUpdate);
 
             // Main host container for both tab pages (Fill below tab bar)
             Panel pnlTabHost = new Panel();
@@ -941,6 +949,7 @@ namespace HisHotkey
             }
 
             _selectedTab = nextTab;
+            ApplyTabChromeCompactness(_selectedTab == 2);
             if (_tabPageHotkey != null) _tabPageHotkey.Visible = (_selectedTab == 0);
             if (_tabPageHistory != null) _tabPageHistory.Visible = (_selectedTab == 1);
             if (_tabPageStats != null) _tabPageStats.Visible = (_selectedTab == 2);
@@ -966,6 +975,53 @@ namespace HisHotkey
 
             if (_selectedTab == 0) LayoutCards();
             if (_statsPanel != null) _statsPanel.OnHostVisibilityOrBoundsChanged();
+        }
+
+        private void ApplyTabChromeCompactness(bool compactStats)
+        {
+            if (_pnlHeader == null || _lblTitle == null || _pnlTabBar == null || _pnlUpdateBar == null || _lblVersion == null)
+                return;
+
+            if (compactStats)
+            {
+                _pnlHeader.Height = S(38);
+                _lblTitle.Font = _fontTitleCompact;
+                _lblTitle.Location = new Point(S(14), S(9));
+                _lblConnection.Location = new Point(_lblTitle.Left + _lblTitle.PreferredWidth + S(14), S(11));
+                _lblMasterBadge.Location = new Point(_pnlHeader.ClientSize.Width - S(150), S(9));
+                _tglMaster.Location = new Point(_pnlHeader.ClientSize.Width - S(60), S(7));
+
+                _pnlTabBar.Height = S(32);
+
+                _pnlUpdateBar.Height = S(30);
+                _lblVersion.Location = new Point(S(14), S(6));
+                int verRight = _lblVersion.Left + Math.Max(S(44), _lblVersion.PreferredWidth) + S(8);
+                _lblUpdateStatus.Location = new Point(verRight, S(7));
+                _btnCheckUpdate.Size = new Size(S(140), S(22));
+                _btnCheckUpdate.Location = new Point(_pnlUpdateBar.ClientSize.Width - S(152), S(4));
+                _lblUpdateStatus.Size = new Size(Math.Max(S(80), _btnCheckUpdate.Left - verRight - S(8)), S(18));
+            }
+            else
+            {
+                _pnlHeader.Height = S(72);
+                _lblTitle.Font = _fontTitleNormal;
+                _lblTitle.Location = new Point(S(18), S(11));
+                _lblConnection.Location = new Point(S(19), S(41));
+                _lblMasterBadge.Location = new Point(_pnlHeader.ClientSize.Width - S(156), S(26));
+                _tglMaster.Location = new Point(_pnlHeader.ClientSize.Width - S(64), S(24));
+
+                _pnlTabBar.Height = S(42);
+
+                _pnlUpdateBar.Height = S(40);
+                _lblVersion.Location = new Point(S(16), S(11));
+                int verRight = _lblVersion.Left + Math.Max(S(44), _lblVersion.PreferredWidth) + S(8);
+                _lblUpdateStatus.Location = new Point(verRight, S(12));
+                _btnCheckUpdate.Size = new Size(S(146), S(28));
+                _btnCheckUpdate.Location = new Point(_pnlUpdateBar.ClientSize.Width - S(162), S(6));
+                _lblUpdateStatus.Size = new Size(Math.Max(S(80), _btnCheckUpdate.Left - verRight - S(8)), S(18));
+            }
+
+            LayoutTabBar();
         }
 
         private void LayoutCards()
@@ -1617,15 +1673,24 @@ namespace HisHotkey
             }
         }
 
-        private void RestoreFromTray()
+        internal void RestoreFromTray()
         {
-            ShowInTaskbar = true;
             Show();
             if (WindowState == FormWindowState.Minimized)
                 WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();
             if (_statsPanel != null) _statsPanel.OnHostVisibilityOrBoundsChanged();
+        }
+
+        internal void SuppressTrayHintForTest()
+        {
+            _shownTrayHint = true;
+        }
+
+        internal void MarkExitingForTest()
+        {
+            _isExiting = true;
         }
 
         protected override void WndProc(ref Message m)
@@ -1645,7 +1710,8 @@ namespace HisHotkey
             {
                 e.Cancel = true;
                 Hide();
-                ShowInTaskbar = false;
+                if (IsHandleCreated && Win32Interop.IsWindowVisible(Handle))
+                    HisQuickHistory.Win32Helper.ShowWindow(Handle, HisQuickHistory.Win32Helper.SW_HIDE);
                 if (_statsPanel != null) _statsPanel.OnHostVisibilityOrBoundsChanged();
                 if (!_shownTrayHint && _trayIcon != null)
                 {
@@ -1699,6 +1765,8 @@ namespace HisHotkey
                 if (_fontUpdateBold != null) { try { _fontUpdateBold.Dispose(); } catch { } }
                 if (_fontTrayUpdateRegular != null) { try { _fontTrayUpdateRegular.Dispose(); } catch { } }
                 if (_fontTrayUpdateBold != null) { try { _fontTrayUpdateBold.Dispose(); } catch { } }
+                if (_fontTitleNormal != null) { try { _fontTitleNormal.Dispose(); } catch { } }
+                if (_fontTitleCompact != null) { try { _fontTitleCompact.Dispose(); } catch { } }
                 Icon oldFormIcon = Icon;
                 if (oldFormIcon != null)
                 {

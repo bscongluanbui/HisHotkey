@@ -2840,6 +2840,192 @@ namespace HisHotkey
                 report.AppendLine((test9nOk ? "[PASS]" : "[FAIL]") + " 9n. 'Siêu âm theo Bác sĩ' tab #2, đầu dò/mạch máu, drilldown & back");
                 if (!test9nOk) allPassed = false;
 
+                // 9o. 'Siêu âm' tab rename, total (incl. heart), 0-6h / 6-7h / >7h buckets, no tab truncation & Excel sheet
+                bool test9oOk = false;
+                string tmp9oXlsx = Path.Combine(Path.GetTempPath(), "hishotkey_us_buckets_" + Guid.NewGuid().ToString("N") + ".xlsx");
+                try
+                {
+                    bool bucketEdgeOk =
+                        HisStats.ShiftFilter.ClassifyUltrasoundDayTimeBucket(new DateTime(2027, 1, 2, 0, 0, 0)) == HisStats.ShiftFilter.UsBucketDuty0To6 &&
+                        HisStats.ShiftFilter.ClassifyUltrasoundDayTimeBucket(new DateTime(2027, 1, 2, 5, 59, 59)) == HisStats.ShiftFilter.UsBucketDuty0To6 &&
+                        HisStats.ShiftFilter.ClassifyUltrasoundDayTimeBucket(new DateTime(2027, 1, 2, 6, 0, 0)) == HisStats.ShiftFilter.UsBucketAfter6To7 &&
+                        HisStats.ShiftFilter.ClassifyUltrasoundDayTimeBucket(new DateTime(2027, 1, 2, 6, 59, 59)) == HisStats.ShiftFilter.UsBucketAfter6To7 &&
+                        HisStats.ShiftFilter.ClassifyUltrasoundDayTimeBucket(new DateTime(2027, 1, 2, 7, 0, 0)) == HisStats.ShiftFilter.UsBucketOfficeAfter7 &&
+                        HisStats.ShiftFilter.ClassifyUltrasoundDayTimeBucket(new DateTime(2027, 1, 2, 14, 30, 0)) == HisStats.ShiftFilter.UsBucketOfficeAfter7 &&
+                        HisStats.ShiftFilter.ClassifyUltrasoundDayTimeBucket(new DateTime(2027, 1, 2, 22, 15, 0)) == HisStats.ShiftFilter.UsBucketOfficeAfter7 &&
+                        HisStats.ShiftFilter.ClassifyUltrasoundDayTimeBucket(null) == HisStats.ShiftFilter.UsBucketUnknown;
+
+                    HisStats.ParsedReportResult rep9o = new HisStats.ParsedReportResult();
+                    rep9o.DateRangeSubtitle = "Từ ngày 02/01/2027 đến ngày 02/01/2027";
+                    rep9o.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 1, MaYTe = "T1", TenBenhNhan = "BN 1", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = "Siêu âm thường", TenDichVu = "Siêu âm ổ bụng",
+                        HasApprover = true, NguoiDuyet = "BS A", ThoiGianDuyet = new DateTime(2027, 1, 2, 2, 15, 0), LuotNoiTru = 1, TongLuot = 1
+                    });
+                    rep9o.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 2, MaYTe = "T2", TenBenhNhan = "BN 2", NhomDichVu = "SIÊU ÂM TIM DOPPLER MÀU", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = "Siêu âm Tim", TenDichVu = "Siêu âm tim Doppler màu",
+                        HasApprover = true, NguoiDuyet = "BS A", ThoiGianDuyet = new DateTime(2027, 1, 2, 4, 45, 0), LuotNoiTru = 1, TongLuot = 1
+                    });
+                    rep9o.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 3, MaYTe = "T3", TenBenhNhan = "BN 3", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = "Siêu âm đầu dò", TenDichVu = "Siêu âm tử cung qua đường âm đạo",
+                        HasApprover = true, NguoiDuyet = "BS B", ThoiGianDuyet = new DateTime(2027, 1, 2, 6, 30, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9o.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 4, MaYTe = "T4", TenBenhNhan = "BN 4", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = "Siêu âm thường", TenDichVu = "Siêu âm tuyến giáp",
+                        HasApprover = true, NguoiDuyet = "BS B", ThoiGianDuyet = new DateTime(2027, 1, 2, 8, 45, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9o.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 5, MaYTe = "T5", TenBenhNhan = "BN 5", NhomDichVu = "SIÊU ÂM", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = "Siêu âm Mạch máu", TenDichVu = "Siêu âm động mạch thận",
+                        HasApprover = true, NguoiDuyet = "BS C", ThoiGianDuyet = new DateTime(2027, 1, 2, 10, 0, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9o.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 6, MaYTe = "T6", TenBenhNhan = "BN 6", NhomDichVu = "SIÊU ÂM TIM DOPPLER MÀU", GroupBucket = "Siêu âm",
+                        IsUltrasound = true, LoaiSieuAm = "Siêu âm Tim", TenDichVu = "Siêu âm màng tim",
+                        HasApprover = true, NguoiDuyet = "BS C", ThoiGianDuyet = new DateTime(2027, 1, 2, 15, 20, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9o.Records.Add(new HisStats.CaseRecord
+                    {
+                        Stt = 7, MaYTe = "X1", TenBenhNhan = "BN 7", NhomDichVu = "X-QUANG (KTS)", GroupBucket = "X-Quang",
+                        IsUltrasound = false, LoaiXQuang = "X-Quang (KTS)", TenDichVu = "Phổi thẳng (KTS)",
+                        HasApprover = true, NguoiDuyet = "BS D", ThoiGianDuyet = new DateTime(2027, 1, 2, 9, 10, 0), LuotNgoaiTru = 1, TongLuot = 1
+                    });
+                    rep9o.ParsedTotal = 7;
+
+                    bool ui9o1xOk = false;
+                    float sc9o = HisQuickHistory.Win32Helper.GetSystemDpiScale();
+                    using (Form h9o1 = new Form())
+                    {
+                        h9o1.StartPosition = FormStartPosition.Manual;
+                        h9o1.Location = new System.Drawing.Point(-2600, -2600);
+                        h9o1.Size = new System.Drawing.Size((int)Math.Round(1140 * sc9o), (int)Math.Round(720 * sc9o));
+                        h9o1.Show();
+                        using (HisStats.StatsDashboardPanel sp9o1 = new HisStats.StatsDashboardPanel(h9o1, sc9o, delegate { return true; }, delegate { return false; }, null, null))
+                        {
+                            h9o1.Controls.Add(sp9o1);
+                            Application.DoEvents();
+                            ui9o1xOk = sp9o1.VerifyUltrasoundSummaryAndCompactLayoutForTest(rep9o);
+                            sp9o1.Shutdown();
+                            h9o1.Controls.Remove(sp9o1);
+                        }
+                        h9o1.Close();
+                    }
+
+                    bool ui9o2xOk = false;
+                    using (Form h9o2 = new Form())
+                    {
+                        h9o2.StartPosition = FormStartPosition.Manual;
+                        h9o2.Location = new System.Drawing.Point(-2600, -2600);
+                        h9o2.Size = new System.Drawing.Size(1800, 960);
+                        h9o2.Show();
+                        using (HisStats.StatsDashboardPanel sp9o2 = new HisStats.StatsDashboardPanel(h9o2, 2.0f, delegate { return true; }, delegate { return false; }, null, null))
+                        {
+                            h9o2.Controls.Add(sp9o2);
+                            Application.DoEvents();
+                            ui9o2xOk = sp9o2.VerifyUltrasoundSummaryAndCompactLayoutForTest(rep9o);
+                            sp9o2.Shutdown();
+                            h9o2.Controls.Remove(sp9o2);
+                        }
+                        h9o2.Close();
+                    }
+
+                    bool ui9oOk = ui9o1xOk && ui9o2xOk;
+
+                    HisStats.RisExcelExporter.ExportWorkbook(tmp9oXlsx, rep9o.Records, "Tất cả", rep9o.DateRangeSubtitle, "Toàn khoa");
+                    bool xlsx9oOk = false;
+                    using (System.IO.Compression.ZipArchive zip = System.IO.Compression.ZipFile.OpenRead(tmp9oXlsx))
+                    {
+                        System.IO.Compression.ZipArchiveEntry wb = zip.GetEntry("xl/workbook.xml");
+                        System.IO.Compression.ZipArchiveEntry sh4 = zip.GetEntry("xl/worksheets/sheet4.xml");
+                        if (wb != null && sh4 != null)
+                        {
+                            string wbTxt, shTxt;
+                            using (StreamReader sr = new StreamReader(wb.Open(), Encoding.UTF8)) wbTxt = sr.ReadToEnd();
+                            using (StreamReader sr = new StreamReader(sh4.Open(), Encoding.UTF8)) shTxt = sr.ReadToEnd();
+                            xlsx9oOk = wbTxt.Contains("name=\"SieuAm\"") && shTxt.Contains("Trực (0h-6h)") && shTxt.Contains("Ngoài giờ (6h-7h)") && shTxt.Contains("Hành chính (sau 7h)");
+                        }
+                    }
+
+                    test9oOk = bucketEdgeOk && ui9oOk && xlsx9oOk;
+                    if (!test9oOk)
+                        report.AppendLine("  9o detail: edge=" + bucketEdgeOk + " ui=" + ui9oOk + " xlsx=" + xlsx9oOk);
+                }
+                catch (Exception ex9o)
+                {
+                    test9oOk = false;
+                    report.AppendLine("  9o error: " + ex9o.Message);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmp9oXlsx)) File.Delete(tmp9oXlsx); } catch { }
+                }
+                report.AppendLine((test9oOk ? "[PASS]" : "[FAIL]") + " 9o. 'Siêu âm' tab (incl. heart), 0-6h/6-7h/>7h buckets, no tab truncation & Excel sheet");
+                if (!test9oOk) allPassed = false;
+
+                // 9p. 1-click Close (X / SC_CLOSE) hides maximized MainForm immediately without handle recreation
+                bool test9pOk = false;
+                try
+                {
+                    AppConfig cfg9p = AppConfig.Load();
+                    using (MainForm mf9p = new MainForm(cfg9p, false, null))
+                    {
+                        mf9p.SuppressTrayHintForTest();
+                        mf9p.StartPosition = FormStartPosition.Manual;
+                        mf9p.Location = new System.Drawing.Point(-2600, -2600);
+                        mf9p.WindowState = FormWindowState.Maximized;
+                        mf9p.Show();
+                        mf9p.SelectTab(2);
+                        Application.DoEvents();
+
+                        IntPtr origHwnd = mf9p.Handle;
+                        bool visBefore = mf9p.Visible && Win32Interop.IsWindowVisible(origHwnd);
+
+                        IntPtr unused;
+                        Win32Interop.SendMessageTimeout(origHwnd, 0x0112, (IntPtr)0xF060, IntPtr.Zero, Win32Interop.SMTO_ABORTIFHUNG, 1000, out unused);
+                        Application.DoEvents();
+                        bool hiddenAfter1st = !mf9p.IsDisposed &&
+                                              !mf9p.Visible &&
+                                              !Win32Interop.IsWindowVisible(mf9p.Handle) &&
+                                              mf9p.Handle == origHwnd;
+
+                        mf9p.RestoreFromTray();
+                        Application.DoEvents();
+                        bool visAfterRestore = mf9p.Visible &&
+                                               Win32Interop.IsWindowVisible(mf9p.Handle) &&
+                                               mf9p.Handle == origHwnd;
+
+                        Win32Interop.SendMessageTimeout(origHwnd, 0x0112, (IntPtr)0xF060, IntPtr.Zero, Win32Interop.SMTO_ABORTIFHUNG, 1000, out unused);
+                        Application.DoEvents();
+                        bool hiddenAfter2nd = !mf9p.IsDisposed &&
+                                              !mf9p.Visible &&
+                                              !Win32Interop.IsWindowVisible(mf9p.Handle) &&
+                                              mf9p.Handle == origHwnd;
+
+                        test9pOk = visBefore && hiddenAfter1st && visAfterRestore && hiddenAfter2nd;
+                        if (!test9pOk)
+                            report.AppendLine("  9p detail: before=" + visBefore + " hide1=" + hiddenAfter1st + " restore=" + visAfterRestore + " hide2=" + hiddenAfter2nd + " sameHwnd=" + (mf9p.Handle == origHwnd));
+
+                        mf9p.MarkExitingForTest();
+                        mf9p.Close();
+                    }
+                }
+                catch (Exception ex9p)
+                {
+                    test9pOk = false;
+                    report.AppendLine("  9p error: " + ex9p.Message);
+                }
+                report.AppendLine((test9pOk ? "[PASS]" : "[FAIL]") + " 9p. 1-click Close (X / SC_CLOSE) hides maximized MainForm without handle recreation");
+                if (!test9pOk) allPassed = false;
+
                 try { HisQuickHistory.Win32Helper.CleanupRemoteBuffers(); } catch { }
                 try { HisStats.Win32Helper.CleanupRemoteBuffers(); } catch { }
             }

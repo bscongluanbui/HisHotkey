@@ -346,15 +346,20 @@ namespace HisStats
         private static SheetDataModel BuildUltrasoundSheet(List<CaseRecord> records, string ptFilter, string subtitle)
         {
             SheetDataModel s = new SheetDataModel();
-            s.Name = "PhanLoai_SieuAm";
-            s.Title = "PHÂN LOẠI SIÊU ÂM";
+            s.Name = "SieuAm";
+            s.Title = "THỐNG KÊ SIÊU ÂM (GỒM CẢ SIÊU ÂM TIM)";
             s.Subtitle = subtitle;
             s.Headers = new string[] {
-                "STT", "Loại Siêu âm", "Tổng ca", "Số BN", "Tỷ lệ (%)", "Số bác sĩ", "Ngoại trú", "Nội trú"
+                "STT", "Loại Siêu âm", "Tổng ca", "Số BN",
+                "Trực (0h-6h)", "Ngoài giờ (6h-7h)", "Hành chính (sau 7h)",
+                "Tỷ lệ (%)", "Số bác sĩ", "Ngoại trú", "Nội trú"
             };
 
             List<CaseRecord> usRecs = records.Where(r => r.IsUltrasound).ToList();
             int totalUs = usRecs.Sum(x => GetEffectiveCount(x, ptFilter));
+            int total0to6 = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketDuty0To6).Sum(x => GetEffectiveCount(x, ptFilter));
+            int total6to7 = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketAfter6To7).Sum(x => GetEffectiveCount(x, ptFilter));
+            int totalAfter7 = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketOfficeAfter7).Sum(x => GetEffectiveCount(x, ptFilter));
             int totalOut = usRecs.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru);
             int totalIn = usRecs.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru);
             int totalDocs = usRecs.Select(x => x.NguoiDuyet).Distinct(StringComparer.OrdinalIgnoreCase).Count();
@@ -366,6 +371,9 @@ namespace HisStats
                     Loai = g.Key,
                     Total = g.Sum(x => GetEffectiveCount(x, ptFilter)),
                     Patients = ShiftFilter.CountUniquePatients(g),
+                    B0to6 = g.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketDuty0To6).Sum(x => GetEffectiveCount(x, ptFilter)),
+                    B6to7 = g.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketAfter6To7).Sum(x => GetEffectiveCount(x, ptFilter)),
+                    BAfter7 = g.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketOfficeAfter7).Sum(x => GetEffectiveCount(x, ptFilter)),
                     Out = g.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru),
                     In = g.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru),
                     Docs = g.Select(x => x.NguoiDuyet).Distinct(StringComparer.OrdinalIgnoreCase).Count()
@@ -382,6 +390,9 @@ namespace HisStats
                     TextCell(rows[i].Loai, 0),
                     NumCell(rows[i].Total, 1),
                     NumCell(rows[i].Patients, 1),
+                    NumCell(rows[i].B0to6, 1),
+                    NumCell(rows[i].B6to7, 1),
+                    NumCell(rows[i].BAfter7, 1),
                     TextCell(pct.ToString("0.0", CultureInfo.InvariantCulture) + "%", 7),
                     NumCell(rows[i].Docs, 1),
                     NumCell(rows[i].Out, 1),
@@ -394,6 +405,9 @@ namespace HisStats
                 TextCell("TỔNG CỘNG", 3),
                 NumCell(totalUs, 4),
                 NumCell(ShiftFilter.CountUniquePatients(usRecs), 4),
+                NumCell(total0to6, 4),
+                NumCell(total6to7, 4),
+                NumCell(totalAfter7, 4),
                 TextCell(totalUs > 0 ? "100.0%" : "0.0%", 3),
                 NumCell(totalDocs, 4),
                 NumCell(totalOut, 4),

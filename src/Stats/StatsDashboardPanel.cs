@@ -91,26 +91,164 @@ namespace HisStats
             _tabFont = new Font("Segoe UI", fontSizePt, FontStyle.Regular);
             _tabBoldFont = new Font("Segoe UI", fontSizePt, FontStyle.Bold);
             Font = _tabBoldFont;
-            SizeMode = TabSizeMode.Normal;
-            Padding = new Point(S(14), S(7));
+            SizeMode = TabSizeMode.Fixed;
+            ItemSize = new Size(S(24), S(25));
+            Padding = new Point(S(8), S(3));
             Cursor = Cursors.Hand;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        internal bool VerifyAllTabsClickableForTest()
+        {
+            if (TabCount == 0 || !IsHandleCreated) return false;
+            Rectangle pageRect = DisplayRectangle;
+            int barTop = Math.Max(S(23), pageRect.Top - S(2));
+            Rectangle[] rects = ComputeTabRects(barTop);
+            for (int i = 0; i < rects.Length; i++)
+            {
+                int cx = rects[i].Left + rects[i].Width / 2;
+                int cy = rects[i].Top + rects[i].Height / 2;
+                Point screenPt = PointToScreen(new Point(cx, cy));
+                int screenLp = (screenPt.Y << 16) | (screenPt.X & 0xFFFF);
+                IntPtr ht = SendMessage(Handle, 0x0084, IntPtr.Zero, (IntPtr)screenLp);
+                if (ht.ToInt64() != 1) // must be HTCLIENT (1)
+                    return false;
+                int clientLp = (cy << 16) | (cx & 0xFFFF);
+                SendMessage(Handle, 0x0201, (IntPtr)1, (IntPtr)clientLp);
+                if (SelectedIndex != i)
+                    return false;
+            }
+            return true;
+        }
+
+        private Rectangle[] ComputeTabRects(int barTop)
+        {
+            int count = TabCount;
+            Rectangle[] rects = new Rectangle[count];
+            if (count == 0) return rects;
+
+            int gap = Math.Max(1, S(2));
+            int padX = S(14);
+            int minTabW = S(40);
+            int[] desired = new int[count];
+            int totalDesired = S(4);
+
+            for (int i = 0; i < count; i++)
+            {
+                string title = TabPages[i].Text ?? "";
+                Size sz = TextRenderer.MeasureText(
+                    title,
+                    _tabBoldFont,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                int w = Math.Max(minTabW, sz.Width + padX);
+                desired[i] = w;
+                totalDesired += w + gap;
+            }
+
+            int avail = Math.Max(count * S(32), ClientSize.Width - S(4));
+            if (totalDesired > avail)
+            {
+                int usable = Math.Max(count * S(30), avail - gap * count);
+                int sumDesired = 0;
+                for (int i = 0; i < count; i++) sumDesired += desired[i];
+                if (sumDesired > 0)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        desired[i] = Math.Max(S(30), (int)Math.Floor((double)desired[i] * usable / sumDesired));
+                    }
+                }
+            }
+
+            int tabH = Math.Max(S(21), barTop - S(1));
+            int x = S(2);
+            for (int i = 0; i < count; i++)
+            {
+                rects[i] = new Rectangle(x, S(1), desired[i], tabH);
+                x += desired[i] + gap;
+            }
+            return rects;
+        }
+
+        internal bool VerifyAllTabsNoTruncationForTest()
+        {
+            if (TabCount == 0) return true;
+            Rectangle pageRect = DisplayRectangle;
+            int barTop = Math.Max(S(23), pageRect.Top - S(2));
+            Rectangle[] rects = ComputeTabRects(barTop);
+            for (int i = 0; i < TabCount; i++)
+            {
+                string title = TabPages[i].Text ?? "";
+                Size sz = TextRenderer.MeasureText(
+                    title,
+                    _tabBoldFont,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                int textAvailW = rects[i].Width - S(4);
+                if (textAvailW < sz.Width)
+                    return false;
+            }
+            return true;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0084 && TabCount > 0) // WM_NCHITTEST
+            {
+                long lp = m.LParam.ToInt64();
+                int sx = (short)(lp & 0xFFFF);
+                int sy = (short)((lp >> 16) & 0xFFFF);
+                Point pt = PointToClient(new Point(sx, sy));
+                int barTop = Math.Max(S(23), DisplayRectangle.Top - S(2));
+                if (pt.X >= 0 && pt.X < ClientSize.Width && pt.Y >= 0 && pt.Y < barTop)
+                {
+                    m.Result = (IntPtr)1; // HTCLIENT
+                    return;
+                }
+            }
+            if ((m.Msg == 0x0201 || m.Msg == 0x0203) && TabCount > 0) // WM_LBUTTONDOWN / WM_LBUTTONDBLCLK
+            {
+                long lp = m.LParam.ToInt64();
+                int mx = (short)(lp & 0xFFFF);
+                int my = (short)((lp >> 16) & 0xFFFF);
+                Rectangle pageRect = DisplayRectangle;
+                int barTop = Math.Max(S(23), pageRect.Top - S(2));
+                if (my >= 0 && my < barTop)
+                {
+                    Rectangle[] rects = ComputeTabRects(barTop);
+                    for (int i = 0; i < rects.Length; i++)
+                    {
+                        if (rects[i].Contains(mx, my))
+                        {
+                            if (SelectedIndex != i)
+                                SelectedIndex = i;
+                            Invalidate();
+                            m.Result = IntPtr.Zero;
+                            return;
+                        }
+                    }
+                }
+            }
+            base.WndProc(ref m);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
             int found = -1;
-            for (int i = 0; i < TabCount; i++)
+            Rectangle pageRect = DisplayRectangle;
+            int barTop = Math.Max(S(23), pageRect.Top - S(2));
+            Rectangle[] rects = ComputeTabRects(barTop);
+            for (int i = 0; i < rects.Length; i++)
             {
-                try
+                if (rects[i].Contains(e.Location))
                 {
-                    if (GetTabRect(i).Contains(e.Location))
-                    {
-                        found = i;
-                        break;
-                    }
+                    found = i;
+                    break;
                 }
-                catch { }
             }
             if (found != _hoverIndex)
             {
@@ -141,7 +279,7 @@ namespace HisStats
                 return;
 
             Rectangle pageRect = DisplayRectangle;
-            int barTop = Math.Max(0, pageRect.Top - S(2));
+            int barTop = Math.Max(S(23), pageRect.Top - S(2));
             int accentH = Math.Max(2, S(2));
 
             // Content panel background & border
@@ -159,26 +297,23 @@ namespace HisStats
             using (SolidBrush accentBr = new SolidBrush(Color.FromArgb(2, 132, 199)))
                 g.FillRectangle(accentBr, 0, barTop, ClientRectangle.Width, accentH);
 
+            Rectangle[] rects = ComputeTabRects(barTop);
             // Draw inactive tabs first, then active tab on top
             for (int i = 0; i < TabCount; i++)
             {
                 if (i == SelectedIndex) continue;
-                DrawSingleTab(g, i, barTop, false, i == _hoverIndex);
+                DrawSingleTab(g, i, rects[i], barTop, false, i == _hoverIndex);
             }
             if (SelectedIndex >= 0 && SelectedIndex < TabCount)
             {
-                DrawSingleTab(g, SelectedIndex, barTop, true, false);
+                DrawSingleTab(g, SelectedIndex, rects[SelectedIndex], barTop, true, false);
             }
         }
 
-        private void DrawSingleTab(Graphics g, int index, int barTop, bool isSelected, bool isHovered)
+        private void DrawSingleTab(Graphics g, int index, Rectangle raw, int barTop, bool isSelected, bool isHovered)
         {
-            Rectangle raw;
-            try { raw = GetTabRect(index); }
-            catch { return; }
             if (raw.Width <= 2 || raw.Height <= 2) return;
 
-            int gap = Math.Max(1, S(2));
             Rectangle r;
             Color fill;
             Color border;
@@ -188,9 +323,9 @@ namespace HisStats
             if (isSelected)
             {
                 r = new Rectangle(
-                    raw.Left + gap,
+                    raw.Left,
                     raw.Top,
-                    Math.Max(4, raw.Width - gap * 2),
+                    Math.Max(4, raw.Width),
                     Math.Max(4, barTop - raw.Top + Math.Max(2, S(2))));
                 fill = Color.FromArgb(2, 132, 199);
                 border = Color.FromArgb(3, 105, 161);
@@ -200,10 +335,10 @@ namespace HisStats
             else if (isHovered)
             {
                 r = new Rectangle(
-                    raw.Left + gap,
-                    raw.Top + S(2),
-                    Math.Max(4, raw.Width - gap * 2),
-                    Math.Max(4, barTop - raw.Top - S(2)));
+                    raw.Left,
+                    raw.Top + S(1),
+                    Math.Max(4, raw.Width),
+                    Math.Max(4, barTop - raw.Top - S(1)));
                 fill = Color.FromArgb(224, 242, 254);
                 border = Color.FromArgb(125, 211, 252);
                 textColor = Color.FromArgb(3, 105, 161);
@@ -212,17 +347,17 @@ namespace HisStats
             else
             {
                 r = new Rectangle(
-                    raw.Left + gap,
-                    raw.Top + S(2),
-                    Math.Max(4, raw.Width - gap * 2),
-                    Math.Max(4, barTop - raw.Top - S(2)));
+                    raw.Left,
+                    raw.Top + S(1),
+                    Math.Max(4, raw.Width),
+                    Math.Max(4, barTop - raw.Top - S(1)));
                 fill = Color.FromArgb(226, 232, 240);
                 border = Color.FromArgb(203, 213, 225);
                 textColor = Color.FromArgb(51, 65, 85);
                 useFont = _tabFont;
             }
 
-            using (GraphicsPath path = CreateTopRoundedRect(r, S(5)))
+            using (GraphicsPath path = CreateTopRoundedRect(r, S(4)))
             {
                 using (SolidBrush br = new SolidBrush(fill))
                     g.FillPath(br, path);
@@ -230,7 +365,7 @@ namespace HisStats
                     g.DrawPath(pen, path);
             }
 
-            Rectangle textRect = new Rectangle(r.Left + S(4), r.Top, Math.Max(4, r.Width - S(8)), r.Height - (isSelected ? S(1) : 0));
+            Rectangle textRect = new Rectangle(r.Left + S(2), r.Top, Math.Max(4, r.Width - S(4)), r.Height - (isSelected ? S(1) : 0));
             string title = TabPages[index].Text ?? "";
             TextRenderer.DrawText(
                 g,
@@ -242,7 +377,8 @@ namespace HisStats
                 TextFormatFlags.VerticalCenter |
                 TextFormatFlags.SingleLine |
                 TextFormatFlags.EndEllipsis |
-                TextFormatFlags.NoPrefix);
+                TextFormatFlags.NoPrefix |
+                TextFormatFlags.NoPadding);
         }
 
         private static GraphicsPath CreateTopRoundedRect(Rectangle bounds, int radius)
@@ -278,7 +414,8 @@ namespace HisStats
     {
         private const string AllDoctorsToken = "Tất cả bác sĩ";
         private const string AllCdhaToken = "Tất cả (SA, XQ, CT, MRI)";
-        private const string OnlyUltrasoundToken = "Siêu âm";
+        private const string OnlyUltrasoundToken = "Tổng Siêu âm";
+        private const string GeneralUltrasoundToken = "Siêu âm TQ";
         private const string OnlyXQuangToken = "X-Quang";
         private const string OnlyCtToken = "CT";
         private const string OnlyMriToken = "MRI";
@@ -294,7 +431,10 @@ namespace HisStats
         private readonly FloatingStatsButton _floatingBtn;
         private readonly Font _gridBoldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
         private readonly Font _panelFont = new Font("Segoe UI", 9F, FontStyle.Regular);
-        private readonly Font _exportTimeFont = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+        private readonly Font _exportTimeFont = new Font("Segoe UI", 8.25F, FontStyle.Bold);
+        private readonly Font _kpiTitleFont = new Font("Segoe UI", 7.25F, FontStyle.Bold);
+        private readonly Font _kpiValueFont = new Font("Segoe UI", 13.5F, FontStyle.Bold);
+        private readonly Font _kpiSubFont = new Font("Segoe UI", 7.25F, FontStyle.Regular);
         private bool _started = false;
         private bool _shutdownDone = false;
 
@@ -345,12 +485,29 @@ namespace HisStats
         private string _selectedUsDocBreakdown = "";
         private string _selectedUsDocCatFilter = "";
         private string _selectedUsTypeDrilldown = "";
+        private string _selectedUsTimeBucketDrilldown = ShiftFilter.UsBucketAll;
         private string _selectedXqTypeDrilldown = "";
         private string _selectedDailyDateKey = "";
         private ParsedReportResult _currentReport = null;
         private List<CaseRecord> _filteredRecords = new List<CaseRecord>();
+        private bool _topCardCollapsed = false;
 
         // Controls
+        private Panel _pnlTop;
+        private Panel _cardFetch;
+        private Label _lblFrom;
+        private Label _lblTo;
+        private Button _btnToday;
+        private Button _btnYest;
+        private Button _btn7d;
+        private Button _btnMonth;
+        private Button _btnToggleCompact;
+        private Label _lblDoc;
+        private Label _lblGrp;
+        private Label _lblUs;
+        private Label _lblPt;
+        private Label _lblShift;
+        private Label _lblSearch;
         private DateTimePicker _dtFrom;
         private DateTimePicker _dtTo;
         private Button _btnFetchHis;
@@ -373,11 +530,21 @@ namespace HisStats
         private CheckBox _chkShowFloating;
         private CheckBox _chkFastHiddenExport;
 
-        // KPI labels
+        // KPI cards & labels (dynamically reflect active tab below)
+        private Panel _kpiCard1;
+        private Panel _kpiCard2;
+        private Panel _kpiCard3;
+        private Panel _kpiCard4;
+        private Label _kpiTotalTitle;
         private Label _kpiTotalVal;
         private Label _kpiTotalSub;
+        private Label _kpiDoctorsTitle;
         private Label _kpiDoctorsVal;
+        private Label _kpiDoctorsSub;
+        private Label _kpiOutInTitle;
         private Label _kpiOutInVal;
+        private Label _kpiOutInSub;
+        private Label _kpiUsTitle;
         private Label _kpiUsVal;
         private Label _kpiUsSub;
 
@@ -415,6 +582,22 @@ namespace HisStats
         private Label _lblMatrixTotalBar;
 
         private BufferedDataGridView _gridUsTypes;
+        private Panel _pnlUsCardAll;
+        private Panel _pnlUsCard0To6;
+        private Panel _pnlUsCard6To7;
+        private Panel _pnlUsCardAfter7;
+        private Label _lblUsCardAllTitle;
+        private Label _lblUsCardAllVal;
+        private Label _lblUsCardAllSub;
+        private Label _lblUsCard0To6Title;
+        private Label _lblUsCard0To6Val;
+        private Label _lblUsCard0To6Sub;
+        private Label _lblUsCard6To7Title;
+        private Label _lblUsCard6To7Val;
+        private Label _lblUsCard6To7Sub;
+        private Label _lblUsCardAfter7Title;
+        private Label _lblUsCardAfter7Val;
+        private Label _lblUsCardAfter7Sub;
         private Label _lblUsDetailHeader;
         private Button _btnResetUsFilter;
         private BufferedDataGridView _gridUsDetail;
@@ -537,7 +720,7 @@ namespace HisStats
             // Footer
             Panel pnlFooter = new Panel();
             pnlFooter.Dock = DockStyle.Bottom;
-            pnlFooter.Height = S(50);
+            pnlFooter.Height = S(38);
             pnlFooter.Width = ClientSize.Width;
             pnlFooter.BackColor = Color.FromArgb(241, 245, 249);
             pnlFooter.Paint += delegate(object s, PaintEventArgs e)
@@ -550,138 +733,138 @@ namespace HisStats
             _lblStatus = new Label();
             _lblStatus.Text = "Sẵn sàng. Bấm 'Lấy dữ liệu từ HIS' hoặc 'Mở file Excel...'.";
             _lblStatus.ForeColor = Color.FromArgb(71, 85, 105);
+            _lblStatus.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _lblStatus.AutoSize = false;
             _lblStatus.AutoEllipsis = true;
-            _lblStatus.Location = new Point(S(16), S(15));
-            _lblStatus.Size = new Size(Math.Max(S(120), pnlFooter.Width - S(432)), S(22));
+            _lblStatus.Location = new Point(S(12), S(10));
+            _lblStatus.Size = new Size(Math.Max(S(120), pnlFooter.Width - S(408)), S(20));
             _lblStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             pnlFooter.Controls.Add(_lblStatus);
 
-            _btnDeleteData = CreateButton("Xoá DATA...", Color.FromArgb(220, 38, 38), S(104), S(32));
-            _btnDeleteData.Location = new Point(pnlFooter.Width - S(404), S(9));
+            _btnDeleteData = CreateButton("Xoá DATA...", Color.FromArgb(220, 38, 38), S(98), S(26));
+            _btnDeleteData.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            _btnDeleteData.Location = new Point(pnlFooter.Width - S(384), S(6));
             _btnDeleteData.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnDeleteData.Click += delegate { OpenDataCleanupDialog(); };
             pnlFooter.Controls.Add(_btnDeleteData);
 
-            _btnCopySummary = CreateButton("Copy tóm tắt", Color.FromArgb(2, 132, 199), S(120), S(32));
-            _btnCopySummary.Location = new Point(pnlFooter.Width - S(292), S(9));
+            _btnCopySummary = CreateButton("Copy tóm tắt", Color.FromArgb(2, 132, 199), S(116), S(26));
+            _btnCopySummary.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            _btnCopySummary.Location = new Point(pnlFooter.Width - S(278), S(6));
             _btnCopySummary.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnCopySummary.Click += delegate { CopySummaryToClipboard(); };
             pnlFooter.Controls.Add(_btnCopySummary);
 
-            _btnExportExcel = CreateButton("Xuất Excel (.xlsx)", Color.FromArgb(16, 185, 129), S(146), S(32));
-            _btnExportExcel.Location = new Point(pnlFooter.Width - S(162), S(9));
+            _btnExportExcel = CreateButton("Xuất Excel (.xlsx)", Color.FromArgb(16, 185, 129), S(142), S(26));
+            _btnExportExcel.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            _btnExportExcel.Location = new Point(pnlFooter.Width - S(154), S(6));
             _btnExportExcel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnExportExcel.Click += delegate { ExportReport(); };
             pnlFooter.Controls.Add(_btnExportExcel);
 
-            // Top control card (date + fetch buttons + export timestamp + filters)
-            Panel pnlTop = new Panel();
-            pnlTop.Dock = DockStyle.Top;
-            pnlTop.Height = S(156);
-            pnlTop.Padding = new Padding(S(14), S(10), S(14), S(6));
-            pnlTop.BackColor = Color.FromArgb(241, 245, 249);
-            Controls.Add(pnlTop);
-            pnlTop.BringToFront();
+            // Top control card (compact date + fetch + options + filters, with 1-click collapse toggle)
+            _pnlTop = new Panel();
+            _pnlTop.Dock = DockStyle.Top;
+            _pnlTop.Height = S(102);
+            _pnlTop.Padding = new Padding(S(10), S(5), S(10), S(3));
+            _pnlTop.BackColor = Color.FromArgb(241, 245, 249);
+            Controls.Add(_pnlTop);
+            _pnlTop.BringToFront();
 
-            Panel cardFetch = new Panel();
-            cardFetch.Dock = DockStyle.Fill;
-            cardFetch.Width = Math.Max(S(600), ClientSize.Width - pnlTop.Padding.Left - pnlTop.Padding.Right);
-            cardFetch.BackColor = Color.White;
-            cardFetch.Paint += delegate(object s, PaintEventArgs e)
+            _cardFetch = new Panel();
+            _cardFetch.Dock = DockStyle.Fill;
+            _cardFetch.Width = Math.Max(S(600), ClientSize.Width - _pnlTop.Padding.Left - _pnlTop.Padding.Right);
+            _cardFetch.BackColor = Color.White;
+            _cardFetch.Paint += delegate(object s, PaintEventArgs e)
             {
                 DrawCardBorder(s, e);
-                using (Pen divPen = new Pen(Color.FromArgb(226, 232, 240), 1f))
+                if (!_topCardCollapsed)
                 {
-                    int divY = S(69);
-                    e.Graphics.DrawLine(divPen, S(12), divY, Math.Max(S(12), cardFetch.Width - S(12)), divY);
+                    using (Pen divPen = new Pen(Color.FromArgb(226, 232, 240), 1f))
+                    {
+                        int divY = S(57);
+                        e.Graphics.DrawLine(divPen, S(8), divY, Math.Max(S(8), _cardFetch.Width - S(8)), divY);
+                    }
                 }
             };
-            cardFetch.Resize += delegate { cardFetch.Invalidate(); };
-            pnlTop.Controls.Add(cardFetch);
+            _pnlTop.Controls.Add(_cardFetch);
 
-            // Row 1: Date range + Quick buttons + Fetch / Cancel / Open Excel
-            Label lblFrom = new Label();
-            lblFrom.Text = "Từ ngày:";
-            lblFrom.AutoSize = true;
-            lblFrom.Location = new Point(S(10), S(12));
-            cardFetch.Controls.Add(lblFrom);
+            // Row 1: Date range + Quick buttons + Fetch / Cancel / Open Excel / Collapse Toggle
+            _lblFrom = new Label();
+            _lblFrom.Text = "Từ:";
+            _lblFrom.AutoSize = true;
+            _cardFetch.Controls.Add(_lblFrom);
 
             _dtFrom = new DateTimePicker();
             _dtFrom.Format = DateTimePickerFormat.Custom;
             _dtFrom.CustomFormat = "dd/MM/yyyy";
             _dtFrom.Value = DateTime.Today;
-            _dtFrom.Size = new Size(S(92), S(24));
-            _dtFrom.Location = new Point(S(62), S(8));
-            cardFetch.Controls.Add(_dtFrom);
+            _dtFrom.Size = new Size(S(88), S(23));
+            _cardFetch.Controls.Add(_dtFrom);
 
-            Label lblTo = new Label();
-            lblTo.Text = "Đến ngày:";
-            lblTo.AutoSize = true;
-            lblTo.Location = new Point(S(160), S(12));
-            cardFetch.Controls.Add(lblTo);
+            _lblTo = new Label();
+            _lblTo.Text = "Đến:";
+            _lblTo.AutoSize = true;
+            _cardFetch.Controls.Add(_lblTo);
 
             _dtTo = new DateTimePicker();
             _dtTo.Format = DateTimePickerFormat.Custom;
             _dtTo.CustomFormat = "dd/MM/yyyy";
             _dtTo.Value = DateTime.Today;
-            _dtTo.Size = new Size(S(92), S(24));
-            _dtTo.Location = new Point(S(220), S(8));
-            cardFetch.Controls.Add(_dtTo);
+            _dtTo.Size = new Size(S(88), S(23));
+            _cardFetch.Controls.Add(_dtTo);
 
-            Button btnToday = CreateFlatChip("Hôm nay", S(54));
-            btnToday.Location = new Point(S(318), S(8));
-            btnToday.Click += delegate { _dtFrom.Value = DateTime.Today; _dtTo.Value = DateTime.Today; };
-            cardFetch.Controls.Add(btnToday);
+            _btnToday = CreateFlatChip("Hôm nay", S(62));
+            _btnToday.Click += delegate { _dtFrom.Value = DateTime.Today; _dtTo.Value = DateTime.Today; };
+            _cardFetch.Controls.Add(_btnToday);
 
-            Button btnYest = CreateFlatChip("Hôm qua", S(54));
-            btnYest.Location = new Point(S(375), S(8));
-            btnYest.Click += delegate { _dtFrom.Value = DateTime.Today.AddDays(-1); _dtTo.Value = DateTime.Today.AddDays(-1); };
-            cardFetch.Controls.Add(btnYest);
+            _btnYest = CreateFlatChip("Hôm qua", S(62));
+            _btnYest.Click += delegate { _dtFrom.Value = DateTime.Today.AddDays(-1); _dtTo.Value = DateTime.Today.AddDays(-1); };
+            _cardFetch.Controls.Add(_btnYest);
 
-            Button btn7d = CreateFlatChip("7 ngày", S(46));
-            btn7d.Location = new Point(S(432), S(8));
-            btn7d.Click += delegate { _dtFrom.Value = DateTime.Today.AddDays(-6); _dtTo.Value = DateTime.Today; };
-            cardFetch.Controls.Add(btn7d);
+            _btn7d = CreateFlatChip("7 ngày", S(50));
+            _btn7d.Click += delegate { _dtFrom.Value = DateTime.Today.AddDays(-6); _dtTo.Value = DateTime.Today; };
+            _cardFetch.Controls.Add(_btn7d);
 
-            Button btnMonth = CreateFlatChip("Tháng này", S(60));
-            btnMonth.Location = new Point(S(481), S(8));
-            btnMonth.Click += delegate
+            _btnMonth = CreateFlatChip("Tháng này", S(68));
+            _btnMonth.Click += delegate
             {
                 DateTime now = DateTime.Today;
                 _dtFrom.Value = new DateTime(now.Year, now.Month, 1);
                 _dtTo.Value = now;
             };
-            cardFetch.Controls.Add(btnMonth);
+            _cardFetch.Controls.Add(_btnMonth);
 
-            _btnOpenExcel = CreateButton("Mở Excel...", Color.FromArgb(71, 85, 105), S(108), S(30));
-            _btnOpenExcel.Location = new Point(cardFetch.Width - S(118), S(6));
-            _btnOpenExcel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnToggleCompact = CreateFlatChip("▲", S(26));
+            _btnToggleCompact.Font = new Font("Segoe UI", 8F, FontStyle.Bold);
+            _btnToggleCompact.Click += delegate { SetTopCardCollapsed(!_topCardCollapsed); };
+            _cardFetch.Controls.Add(_btnToggleCompact);
+
+            _btnOpenExcel = CreateButton("Mở Excel...", Color.FromArgb(71, 85, 105), S(100), S(25));
+            _btnOpenExcel.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
             _btnOpenExcel.Click += delegate { OpenExcelDialog(); };
-            cardFetch.Controls.Add(_btnOpenExcel);
+            _cardFetch.Controls.Add(_btnOpenExcel);
 
-            _btnCancelFetch = CreateButton("Hủy", Color.FromArgb(220, 38, 38), S(48), S(30));
-            _btnCancelFetch.Location = new Point(cardFetch.Width - S(170), S(6));
-            _btnCancelFetch.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnCancelFetch = CreateButton("Hủy", Color.FromArgb(220, 38, 38), S(42), S(25));
+            _btnCancelFetch.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
             _btnCancelFetch.Visible = false;
             _btnCancelFetch.Click += delegate
             {
                 if (_fetchCts != null) _fetchCts.Cancel();
             };
-            cardFetch.Controls.Add(_btnCancelFetch);
+            _cardFetch.Controls.Add(_btnCancelFetch);
 
-            _btnFetchHis = CreateButton("Lấy dữ liệu từ HIS", Color.FromArgb(16, 185, 129), S(138), S(30));
-            _btnFetchHis.Location = new Point(cardFetch.Width - S(314), S(6));
-            _btnFetchHis.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnFetchHis = CreateButton("Lấy dữ liệu từ HIS", Color.FromArgb(16, 185, 129), S(156), S(25));
+            _btnFetchHis.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
             _btnFetchHis.Click += delegate { StartFetchFromHis(); };
-            cardFetch.Controls.Add(_btnFetchHis);
+            _cardFetch.Controls.Add(_btnFetchHis);
 
-            // Row 1.5 (left of export badge): Fast HIS-side CĐHA imaging group filter
+            // Row 2: CĐHA pre-filter + options + Export timestamp badge directly under Fetch
             _chkFilterCdhaOnHis = new CheckBox();
-            _chkFilterCdhaOnHis.Text = "Chỉ xuất nhóm CĐHA (nhanh)";
+            _chkFilterCdhaOnHis.Text = "Chỉ xuất CĐHA";
             _chkFilterCdhaOnHis.AutoSize = true;
+            _chkFilterCdhaOnHis.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _chkFilterCdhaOnHis.Checked = _config.FilterImagingGroupsOnHis;
-            _chkFilterCdhaOnHis.Location = new Point(S(10), S(42));
             _chkFilterCdhaOnHis.ForeColor = Color.FromArgb(15, 118, 110);
             _chkFilterCdhaOnHis.CheckedChanged += delegate
             {
@@ -690,24 +873,16 @@ namespace HisStats
                 if (_btnPickCdhaGroups != null)
                     _btnPickCdhaGroups.Enabled = _config.FilterImagingGroupsOnHis && !_isFetching;
             };
-            cardFetch.Controls.Add(_chkFilterCdhaOnHis);
+            _cardFetch.Controls.Add(_chkFilterCdhaOnHis);
 
-            _btnPickCdhaGroups = CreateFlatChip(FormatCdhaGroupButtonText(), S(104));
-            _btnPickCdhaGroups.Height = S(24);
+            _btnPickCdhaGroups = CreateFlatChip(FormatCdhaGroupButtonText(), S(86));
+            _btnPickCdhaGroups.Height = S(21);
             _btnPickCdhaGroups.Enabled = _config.FilterImagingGroupsOnHis;
             _btnPickCdhaGroups.Click += delegate { ShowCdhaGroupPickerDropdown(); };
-            cardFetch.Controls.Add(_btnPickCdhaGroups);
+            _cardFetch.Controls.Add(_btnPickCdhaGroups);
 
-            _chkFilterCdhaOnHis.Resize += delegate { PositionCdhaGroupPicker(); };
-            _chkFilterCdhaOnHis.HandleCreated += delegate { PositionCdhaGroupPicker(); };
-            cardFetch.Resize += delegate { PositionCdhaGroupPicker(); };
-            PositionCdhaGroupPicker();
-
-            // Export timestamp badge directly below "Lấy dữ liệu từ HIS"
             _pnlExportTime = new Panel();
-            _pnlExportTime.Location = new Point(cardFetch.Width - S(314), S(39));
-            _pnlExportTime.Size = new Size(S(304), S(24));
-            _pnlExportTime.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _pnlExportTime.Size = new Size(S(260), S(21));
             _pnlExportTime.BackColor = Color.FromArgb(248, 250, 252);
             _pnlExportTime.Paint += delegate(object s, PaintEventArgs e)
             {
@@ -715,12 +890,12 @@ namespace HisStats
                     e.Graphics.DrawRectangle(pen, 0, 0, _pnlExportTime.Width - 1, _pnlExportTime.Height - 1);
             };
             _pnlExportTime.Resize += delegate { _pnlExportTime.Invalidate(); };
-            cardFetch.Controls.Add(_pnlExportTime);
+            _cardFetch.Controls.Add(_pnlExportTime);
 
             _lblExportTime = new Label();
             _lblExportTime.Dock = DockStyle.Fill;
             _lblExportTime.TextAlign = ContentAlignment.MiddleLeft;
-            _lblExportTime.Padding = new Padding(S(8), 0, S(6), 0);
+            _lblExportTime.Padding = new Padding(S(6), 0, S(4), 0);
             _lblExportTime.AutoEllipsis = true;
             _lblExportTime.UseMnemonic = false;
             _lblExportTime.Font = _exportTimeFont;
@@ -742,40 +917,38 @@ namespace HisStats
                     UpdateExportTimeBadge();
             };
 
-            // Row 2: Doctor + Group + US Type + Patient Type
-            Label lblDoc = new Label();
-            lblDoc.Text = "BS duyệt:";
-            lblDoc.AutoSize = true;
-            lblDoc.Location = new Point(S(10), S(80));
-            cardFetch.Controls.Add(lblDoc);
+            // Row 3: Compact responsive filter row (all filters on one line)
+            _lblDoc = new Label();
+            _lblDoc.Text = "BS:";
+            _lblDoc.AutoSize = true;
+            _lblDoc.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
+            _cardFetch.Controls.Add(_lblDoc);
 
             _cboDoctor = new ComboBox();
             _cboDoctor.DropDownStyle = ComboBoxStyle.DropDownList;
             _cboDoctor.DropDownWidth = S(260);
-            _cboDoctor.Size = new Size(S(178), S(24));
-            _cboDoctor.Location = new Point(S(72), S(76));
+            _cboDoctor.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _cboDoctor.SelectedIndexChanged += delegate
             {
                 if (!_updatingFilters) ApplyFiltersAndRender();
             };
-            cardFetch.Controls.Add(_cboDoctor);
+            _cardFetch.Controls.Add(_cboDoctor);
 
-            _btnOnlyMe = CreateFlatChip("Chỉ mình tôi", S(76));
-            _btnOnlyMe.Location = new Point(S(254), S(76));
+            _btnOnlyMe = CreateFlatChip("Tôi", S(36));
+            _btnOnlyMe.Height = S(22);
             _btnOnlyMe.Click += delegate { SelectLoggedInDoctor(); };
-            cardFetch.Controls.Add(_btnOnlyMe);
+            _cardFetch.Controls.Add(_btnOnlyMe);
 
-            Label lblGrp = new Label();
-            lblGrp.Text = "Nhóm:";
-            lblGrp.AutoSize = true;
-            lblGrp.Location = new Point(S(336), S(80));
-            cardFetch.Controls.Add(lblGrp);
+            _lblGrp = new Label();
+            _lblGrp.Text = "Nhóm:";
+            _lblGrp.AutoSize = true;
+            _lblGrp.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
+            _cardFetch.Controls.Add(_lblGrp);
 
             _cboGroup = new ComboBox();
             _cboGroup.DropDownStyle = ComboBoxStyle.DropDownList;
             _cboGroup.DropDownWidth = S(230);
-            _cboGroup.Size = new Size(S(140), S(24));
-            _cboGroup.Location = new Point(S(378), S(76));
+            _cboGroup.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _cboGroup.SelectedIndexChanged += delegate
             {
                 if (!_updatingFilters)
@@ -784,54 +957,51 @@ namespace HisStats
                     ApplyFiltersAndRender();
                 }
             };
-            cardFetch.Controls.Add(_cboGroup);
+            _cardFetch.Controls.Add(_cboGroup);
 
-            Label lblUs = new Label();
-            lblUs.Text = "Loại SA:";
-            lblUs.AutoSize = true;
-            lblUs.Location = new Point(S(524), S(80));
-            cardFetch.Controls.Add(lblUs);
+            _lblUs = new Label();
+            _lblUs.Text = "SA:";
+            _lblUs.AutoSize = true;
+            _lblUs.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
+            _cardFetch.Controls.Add(_lblUs);
 
             _cboUsType = new ComboBox();
             _cboUsType.DropDownStyle = ComboBoxStyle.DropDownList;
-            _cboUsType.Size = new Size(S(134), S(24));
-            _cboUsType.Location = new Point(S(576), S(76));
+            _cboUsType.DropDownWidth = S(180);
+            _cboUsType.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _cboUsType.SelectedIndexChanged += delegate
             {
                 if (!_updatingFilters) ApplyFiltersAndRender();
             };
-            cardFetch.Controls.Add(_cboUsType);
+            _cardFetch.Controls.Add(_cboUsType);
 
-            Label lblPt = new Label();
-            lblPt.Text = "ĐT:";
-            lblPt.AutoSize = true;
-            lblPt.Location = new Point(S(716), S(80));
-            cardFetch.Controls.Add(lblPt);
+            _lblPt = new Label();
+            _lblPt.Text = "ĐT:";
+            _lblPt.AutoSize = true;
+            _lblPt.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
+            _cardFetch.Controls.Add(_lblPt);
 
             _cboPatientType = new ComboBox();
             _cboPatientType.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cboPatientType.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _cboPatientType.Items.AddRange(new object[] { "Tất cả", "Ngoại trú", "Nội trú" });
             _cboPatientType.SelectedIndex = 0;
-            _cboPatientType.Size = new Size(S(88), S(24));
-            _cboPatientType.Location = new Point(S(742), S(76));
             _cboPatientType.SelectedIndexChanged += delegate
             {
                 if (!_updatingFilters) ApplyFiltersAndRender();
             };
-            cardFetch.Controls.Add(_cboPatientType);
+            _cardFetch.Controls.Add(_cboPatientType);
 
-            // Row 3: Time slot filter + Service search + Floating button checkbox + Hidden fast export checkbox
-            Label lblShift = new Label();
-            lblShift.Text = "Khung giờ:";
-            lblShift.AutoSize = true;
-            lblShift.Location = new Point(S(10), S(114));
-            cardFetch.Controls.Add(lblShift);
+            _lblShift = new Label();
+            _lblShift.Text = "Giờ:";
+            _lblShift.AutoSize = true;
+            _lblShift.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
+            _cardFetch.Controls.Add(_lblShift);
 
             _cboShift = new ComboBox();
             _cboShift.DropDownStyle = ComboBoxStyle.DropDownList;
             _cboShift.DropDownWidth = S(275);
-            _cboShift.Size = new Size(S(172), S(24));
-            _cboShift.Location = new Point(S(76), S(110));
+            _cboShift.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _cboShift.Items.AddRange(ShiftFilter.GetAllOptions());
             _cboShift.SelectedIndex = 0;
             _cboShift.SelectedIndexChanged += delegate
@@ -842,28 +1012,27 @@ namespace HisStats
                     ApplyFiltersAndRender();
                 }
             };
-            cardFetch.Controls.Add(_cboShift);
+            _cardFetch.Controls.Add(_cboShift);
 
-            Label lblSearch = new Label();
-            lblSearch.Text = "Tìm dịch vụ:";
-            lblSearch.AutoSize = true;
-            lblSearch.Location = new Point(S(254), S(114));
-            cardFetch.Controls.Add(lblSearch);
+            _lblSearch = new Label();
+            _lblSearch.Text = "Tìm:";
+            _lblSearch.AutoSize = true;
+            _lblSearch.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
+            _cardFetch.Controls.Add(_lblSearch);
 
             _txtSearchService = new TextBox();
-            _txtSearchService.Size = new Size(S(126), S(24));
-            _txtSearchService.Location = new Point(S(326), S(110));
+            _txtSearchService.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _txtSearchService.TextChanged += delegate
             {
                 if (!_updatingFilters) ApplyFiltersAndRender();
             };
-            cardFetch.Controls.Add(_txtSearchService);
+            _cardFetch.Controls.Add(_txtSearchService);
 
             _chkShowFloating = new CheckBox();
-            _chkShowFloating.Text = "Nút \"Thống kê\" (RIS03)";
+            _chkShowFloating.Text = "Nút Thống kê (RIS03)";
             _chkShowFloating.AutoSize = true;
+            _chkShowFloating.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _chkShowFloating.Checked = _config.ShowFloatingButton;
-            _chkShowFloating.Location = new Point(S(462), S(112));
             _chkShowFloating.ForeColor = Color.FromArgb(51, 65, 85);
             _chkShowFloating.CheckedChanged += delegate
             {
@@ -872,20 +1041,23 @@ namespace HisStats
                 if (_floatingBtn != null && !_floatingBtn.IsDisposed) _floatingBtn.RefreshVisibilityNow();
                 if (_onConfigChanged != null) _onConfigChanged();
             };
-            cardFetch.Controls.Add(_chkShowFloating);
+            _cardFetch.Controls.Add(_chkShowFloating);
 
             _chkFastHiddenExport = new CheckBox();
-            _chkFastHiddenExport.Text = "Xuất nhanh không chuyển tab";
+            _chkFastHiddenExport.Text = "Xuất nhanh tab ẩn";
             _chkFastHiddenExport.AutoSize = true;
+            _chkFastHiddenExport.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             _chkFastHiddenExport.Checked = _config.EnableHiddenFastExport;
-            _chkFastHiddenExport.Location = new Point(S(626), S(112));
             _chkFastHiddenExport.ForeColor = Color.FromArgb(51, 65, 85);
             _chkFastHiddenExport.CheckedChanged += delegate
             {
                 _config.EnableHiddenFastExport = _chkFastHiddenExport.Checked;
                 _config.Save();
             };
-            cardFetch.Controls.Add(_chkFastHiddenExport);
+            _cardFetch.Controls.Add(_chkFastHiddenExport);
+
+            _exportTimeToolTip.SetToolTip(_btnToggleCompact, "Thu gọn / mở rộng vùng bộ lọc để tăng diện tích xem bảng bên dưới");
+            _exportTimeToolTip.SetToolTip(_btnOnlyMe, "Chọn bác sĩ đang đăng nhập eHospital");
             _exportTimeToolTip.SetToolTip(
                 _chkFastHiddenExport,
                 "Bấm xuất trực tiếp trên tab THỰC THI BÁO CÁO ẩn khi cùng ngày (không nhảy tab, không giật focus). Tự chuyển về xuất chuẩn khi đổi ngày.");
@@ -893,13 +1065,16 @@ namespace HisStats
             _exportTimeToolTip.SetToolTip(_chkFilterCdhaOnHis, cdhaTip);
             _exportTimeToolTip.SetToolTip(_btnPickCdhaGroups, "Chọn các nhóm dịch vụ CĐHA cần xuất từ eHospital (tối thiểu 1 nhóm).");
 
+            _cardFetch.Resize += delegate { LayoutTopCard(); _cardFetch.Invalidate(); };
+            _btnCancelFetch.VisibleChanged += delegate { LayoutTopCard(); };
+            LayoutTopCard();
             UpdateExportTimeBadge();
 
-            // KPI row
+            // Slim KPI strip
             Panel pnlKpi = new Panel();
             pnlKpi.Dock = DockStyle.Top;
-            pnlKpi.Height = S(84);
-            pnlKpi.Padding = new Padding(S(14), S(4), S(14), S(6));
+            pnlKpi.Height = S(46);
+            pnlKpi.Padding = new Padding(S(10), S(2), S(10), S(4));
             pnlKpi.BackColor = Color.FromArgb(241, 245, 249);
             Controls.Add(pnlKpi);
             pnlKpi.BringToFront();
@@ -914,22 +1089,26 @@ namespace HisStats
             kpiGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
             pnlKpi.Controls.Add(kpiGrid);
 
-            Label dummy2, dummy3;
-            kpiGrid.Controls.Add(CreateKpiCard("TỔNG SỐ CA (CHỈ ĐỊNH)", "0", "0 bệnh nhân", Color.FromArgb(2, 132, 199), out _kpiTotalVal, out _kpiTotalSub), 0, 0);
-            kpiGrid.Controls.Add(CreateKpiCard("SỐ BÁC SĨ DUYỆT", "0", "Trong danh sách lọc", Color.FromArgb(99, 102, 241), out _kpiDoctorsVal, out dummy2), 1, 0);
-            kpiGrid.Controls.Add(CreateKpiCard("NGOẠI TRÚ / NỘI TRÚ", "0 / 0", "Phân tách lượt chỉ định", Color.FromArgb(16, 185, 129), out _kpiOutInVal, out dummy3), 2, 0);
-            kpiGrid.Controls.Add(CreateKpiCard("TỔNG SIÊU ÂM", "0", "0% tổng số ca", Color.FromArgb(217, 119, 6), out _kpiUsVal, out _kpiUsSub), 3, 0);
+            _kpiCard1 = CreateKpiCard("TỔNG CA ĐÃ DUYỆT", "0", "Chỉ định đã duyệt", Color.FromArgb(2, 132, 199), out _kpiTotalTitle, out _kpiTotalVal, out _kpiTotalSub);
+            _kpiCard2 = CreateKpiCard("SỐ BÁC SĨ DUYỆT", "0", "Trong danh sách lọc", Color.FromArgb(99, 102, 241), out _kpiDoctorsTitle, out _kpiDoctorsVal, out _kpiDoctorsSub);
+            _kpiCard3 = CreateKpiCard("NGOẠI TRÚ / NỘI TRÚ", "0 / 0", "Phân tách ca đã duyệt", Color.FromArgb(16, 185, 129), out _kpiOutInTitle, out _kpiOutInVal, out _kpiOutInSub);
+            _kpiCard4 = CreateKpiCard("TỔNG SIÊU ÂM ĐÃ DUYỆT", "0", "Gồm Tim • 0% tổng ca", Color.FromArgb(217, 119, 6), out _kpiUsTitle, out _kpiUsVal, out _kpiUsSub);
+            kpiGrid.Controls.Add(_kpiCard1, 0, 0);
+            kpiGrid.Controls.Add(_kpiCard2, 1, 0);
+            kpiGrid.Controls.Add(_kpiCard3, 2, 0);
+            kpiGrid.Controls.Add(_kpiCard4, 3, 0);
 
             // Tabs content
             Panel pnlMain = new Panel();
             pnlMain.Dock = DockStyle.Fill;
-            pnlMain.Padding = new Padding(S(14), 0, S(14), S(10));
+            pnlMain.Padding = new Padding(S(10), 0, S(10), S(4));
             pnlMain.BackColor = Color.FromArgb(241, 245, 249);
             Controls.Add(pnlMain);
             pnlMain.BringToFront();
 
-            _tabs = new ModernTabControl(_dpiScale, 9.25F);
+            _tabs = new ModernTabControl(_dpiScale, 8.75F);
             _tabs.Dock = DockStyle.Fill;
+            _tabs.SelectedIndexChanged += delegate { UpdateKpiStripForActiveTab(); };
             pnlMain.Controls.Add(_tabs);
 
             BuildTabDoctors();
@@ -1380,46 +1559,95 @@ namespace HisStats
 
         private void BuildTabUltrasound()
         {
-            TabPage tab = new TabPage("Phân loại Siêu âm");
+            TabPage tab = new TabPage("Siêu âm");
             tab.BackColor = Color.White;
-            tab.Padding = new Padding(8);
+            tab.Padding = new Padding(6);
+
+            Panel pnlUsSummaryBar = new Panel();
+            pnlUsSummaryBar.Dock = DockStyle.Top;
+            pnlUsSummaryBar.Height = S(46);
+            pnlUsSummaryBar.Padding = new Padding(0, 0, 0, S(4));
+            pnlUsSummaryBar.BackColor = Color.White;
+            tab.Controls.Add(pnlUsSummaryBar);
+
+            TableLayoutPanel usCards = new TableLayoutPanel();
+            usCards.Dock = DockStyle.Fill;
+            usCards.ColumnCount = 4;
+            usCards.RowCount = 1;
+            usCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            usCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            usCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            usCards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            pnlUsSummaryBar.Controls.Add(usCards);
+
+            _pnlUsCardAll = CreateClickableUsCard(
+                "TỔNG SIÊU ÂM (GỒM CẢ TIM)", "0", "0 BN • SA Tim: 0",
+                Color.FromArgb(2, 132, 199), ShiftFilter.UsBucketAll,
+                out _lblUsCardAllTitle, out _lblUsCardAllVal, out _lblUsCardAllSub);
+            _pnlUsCard0To6 = CreateClickableUsCard(
+                "GIỜ TRỰC (0h - 6h)", "0", "0.0% tổng SA",
+                Color.FromArgb(124, 58, 237), ShiftFilter.UsBucketDuty0To6,
+                out _lblUsCard0To6Title, out _lblUsCard0To6Val, out _lblUsCard0To6Sub);
+            _pnlUsCard6To7 = CreateClickableUsCard(
+                "NGOÀI GIỜ (6h - 7h)", "0", "0.0% tổng SA",
+                Color.FromArgb(217, 119, 6), ShiftFilter.UsBucketAfter6To7,
+                out _lblUsCard6To7Title, out _lblUsCard6To7Val, out _lblUsCard6To7Sub);
+            _pnlUsCardAfter7 = CreateClickableUsCard(
+                "HÀNH CHÍNH (SAU 7h)", "0", "0.0% tổng SA",
+                Color.FromArgb(5, 150, 105), ShiftFilter.UsBucketOfficeAfter7,
+                out _lblUsCardAfter7Title, out _lblUsCardAfter7Val, out _lblUsCardAfter7Sub);
+
+            usCards.Controls.Add(_pnlUsCardAll, 0, 0);
+            usCards.Controls.Add(_pnlUsCard0To6, 1, 0);
+            usCards.Controls.Add(_pnlUsCard6To7, 2, 0);
+            usCards.Controls.Add(_pnlUsCardAfter7, 3, 0);
+            UpdateUsSummaryCardHighlights();
 
             SplitContainer split = new SplitContainer();
             split.Dock = DockStyle.Fill;
             split.Orientation = Orientation.Horizontal;
-            split.SplitterDistance = S(210);
-            split.SplitterWidth = 6;
+            split.SplitterDistance = S(162);
+            split.SplitterWidth = 5;
             tab.Controls.Add(split);
+            split.BringToFront();
 
             _gridUsTypes = new BufferedDataGridView(_dpiScale);
             _gridUsTypes.Dock = DockStyle.Fill;
+            _gridUsTypes.Cursor = Cursors.Hand;
+            _gridUsTypes.ColumnHeadersHeight = S(36);
+            _gridUsTypes.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.True;
+            _gridUsTypes.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             _gridUsTypes.CellClick += OnUsTypesGridClick;
+            _gridUsTypes.CellFormatting += OnUsTypesGridCellFormatting;
             split.Panel1.Controls.Add(_gridUsTypes);
 
             Panel pnlDetailBar = new Panel();
             pnlDetailBar.Dock = DockStyle.Top;
-            pnlDetailBar.Height = S(30);
+            pnlDetailBar.Height = S(28);
             pnlDetailBar.Width = ClientSize.Width - 50;
             pnlDetailBar.BackColor = Color.FromArgb(248, 250, 252);
             split.Panel2.Controls.Add(pnlDetailBar);
 
             _lblUsDetailHeader = new Label();
-            _lblUsDetailHeader.Text = "Chi tiết dịch vụ Siêu âm theo tên HIS & bác sĩ duyệt";
+            _lblUsDetailHeader.Text = "Chi tiết dịch vụ Siêu âm theo tên HIS & bác sĩ duyệt (bấm ô giờ hoặc dòng loại ở trên để lọc)";
             _lblUsDetailHeader.UseMnemonic = false;
-            _lblUsDetailHeader.Font = new Font("Segoe UI", 8.75F, FontStyle.Bold);
+            _lblUsDetailHeader.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
             _lblUsDetailHeader.ForeColor = Color.FromArgb(51, 65, 85);
             _lblUsDetailHeader.AutoSize = true;
-            _lblUsDetailHeader.Location = new Point(6, 7);
+            _lblUsDetailHeader.Location = new Point(6, 6);
             pnlDetailBar.Controls.Add(_lblUsDetailHeader);
 
-            _btnResetUsFilter = CreateFlatChip("Hiện tất cả", S(84));
-            _btnResetUsFilter.Location = new Point(pnlDetailBar.Width - S(92), S(3));
+            _btnResetUsFilter = CreateFlatChip("Hiện tất cả", S(80));
+            _btnResetUsFilter.Height = S(22);
+            _btnResetUsFilter.Location = new Point(pnlDetailBar.Width - S(88), S(3));
             _btnResetUsFilter.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnResetUsFilter.Visible = false;
             _btnResetUsFilter.Click += delegate
             {
                 _selectedUsTypeDrilldown = "";
+                _selectedUsTimeBucketDrilldown = ShiftFilter.UsBucketAll;
                 _btnResetUsFilter.Visible = false;
+                UpdateUsSummaryCardHighlights();
                 RenderUltrasoundDetailGrid();
             };
             pnlDetailBar.Controls.Add(_btnResetUsFilter);
@@ -1430,6 +1658,125 @@ namespace HisStats
             _gridUsDetail.BringToFront();
 
             _tabs.TabPages.Add(tab);
+        }
+
+        private Panel CreateClickableUsCard(string title, string value, string sub, Color accent, string bucketKey, out Label titleLabel, out Label valueLabel, out Label subLabel)
+        {
+            Panel outer = new Panel();
+            outer.Dock = DockStyle.Fill;
+            outer.Margin = new Padding(0, 0, S(6), 0);
+            outer.BackColor = Color.FromArgb(248, 250, 252);
+            outer.Cursor = Cursors.Hand;
+            outer.Tag = bucketKey;
+            outer.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Control ctrl = (Control)s;
+                bool active = (_selectedUsTimeBucketDrilldown == bucketKey);
+                Color bCol = active ? accent : Color.FromArgb(226, 232, 240);
+                float bW = active ? 2f : 1f;
+                using (Pen border = new Pen(bCol, bW))
+                    e.Graphics.DrawRectangle(border, 0, 0, ctrl.Width - 1, ctrl.Height - 1);
+                using (SolidBrush br = new SolidBrush(accent))
+                    e.Graphics.FillRectangle(br, 0, 0, S(4), ctrl.Height);
+            };
+
+            Label valRef = new Label();
+            valRef.Text = value;
+            valRef.UseMnemonic = false;
+            valRef.Font = _kpiValueFont;
+            valRef.ForeColor = accent;
+            valRef.AutoSize = false;
+            valRef.TextAlign = ContentAlignment.MiddleRight;
+            valRef.Cursor = Cursors.Hand;
+
+            Label titleRef = new Label();
+            titleRef.Text = title;
+            titleRef.UseMnemonic = false;
+            titleRef.Font = _kpiTitleFont;
+            titleRef.ForeColor = Color.FromArgb(71, 85, 105);
+            titleRef.AutoSize = false;
+            titleRef.AutoEllipsis = true;
+            titleRef.Cursor = Cursors.Hand;
+
+            Label subRef = new Label();
+            subRef.Text = sub;
+            subRef.UseMnemonic = false;
+            subRef.Font = _kpiSubFont;
+            subRef.ForeColor = Color.FromArgb(100, 116, 139);
+            subRef.AutoSize = false;
+            subRef.AutoEllipsis = true;
+            subRef.Cursor = Cursors.Hand;
+
+            outer.Controls.Add(valRef);
+            outer.Controls.Add(titleRef);
+            outer.Controls.Add(subRef);
+            valRef.BringToFront();
+
+            Action layoutCard = delegate
+            {
+                int w = outer.ClientSize.Width;
+                int h = outer.ClientSize.Height;
+                if (w <= 0 || h <= 0) return;
+                int padL = S(9);
+                int padR = S(8);
+                int gap = S(6);
+                Size valSz = TextRenderer.MeasureText(
+                    valRef.Text ?? "0",
+                    valRef.Font,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                int maxValW = Math.Max(S(46), w / 2);
+                int valW = Math.Max(S(38), Math.Min(maxValW, valSz.Width + S(8)));
+                int valX = Math.Max(padL + S(44), w - padR - valW);
+                int actualValW = Math.Max(S(30), w - padR - valX);
+                valRef.SetBounds(valX, S(2), actualValW, Math.Max(S(20), h - S(4)));
+                int leftW = Math.Max(S(36), valX - padL - gap);
+                int titleH = Math.Max(S(14), (h - S(8)) / 2);
+                titleRef.SetBounds(padL, S(4), leftW, titleH);
+                subRef.SetBounds(padL, S(4) + titleH, leftW, Math.Max(S(12), h - S(6) - titleH));
+            };
+            outer.Resize += delegate { layoutCard(); };
+            outer.HandleCreated += delegate { layoutCard(); };
+            valRef.TextChanged += delegate { layoutCard(); };
+            outer.Tag = bucketKey;
+
+            EventHandler clickHandler = delegate
+            {
+                SelectUsTimeBucketFilter(bucketKey);
+            };
+            outer.Click += clickHandler;
+            titleRef.Click += clickHandler;
+            subRef.Click += clickHandler;
+            valRef.Click += clickHandler;
+
+            titleLabel = titleRef;
+            valueLabel = valRef;
+            subLabel = subRef;
+            return outer;
+        }
+
+        private void SelectUsTimeBucketFilter(string bucketKey)
+        {
+            if (bucketKey != ShiftFilter.UsBucketAll && _selectedUsTimeBucketDrilldown == bucketKey)
+                _selectedUsTimeBucketDrilldown = ShiftFilter.UsBucketAll;
+            else
+                _selectedUsTimeBucketDrilldown = bucketKey ?? ShiftFilter.UsBucketAll;
+
+            UpdateUsSummaryCardHighlights();
+            RenderUltrasoundDetailGrid();
+        }
+
+        private void UpdateUsSummaryCardHighlights()
+        {
+            Panel[] cards = new Panel[] { _pnlUsCardAll, _pnlUsCard0To6, _pnlUsCard6To7, _pnlUsCardAfter7 };
+            for (int i = 0; i < cards.Length; i++)
+            {
+                if (cards[i] == null) continue;
+                string key = cards[i].Tag as string;
+                bool active = (_selectedUsTimeBucketDrilldown == key);
+                cards[i].BackColor = active ? Color.FromArgb(240, 249, 255) : Color.FromArgb(248, 250, 252);
+                cards[i].Invalidate();
+            }
         }
 
         private void BuildTabMatrix()
@@ -1569,46 +1916,197 @@ namespace HisStats
             _tabs.TabPages.Add(tab);
         }
 
-        private Panel CreateKpiCard(string title, string value, string sub, Color accent, out Label valueLabel, out Label subLabel)
+        private Panel CreateKpiCard(string title, string value, string sub, Color accent, out Label titleLabel, out Label valueLabel, out Label subLabel)
         {
             Panel outer = new Panel();
             outer.Dock = DockStyle.Fill;
-            outer.Margin = new Padding(0, 0, S(8), 0);
+            outer.Margin = new Padding(0, 0, S(6), 0);
             outer.BackColor = Color.White;
+            outer.Tag = accent;
             outer.Paint += delegate(object s, PaintEventArgs e)
             {
                 Control ctrl = (Control)s;
+                Color barColor = (ctrl.Tag is Color) ? (Color)ctrl.Tag : accent;
                 using (Pen border = new Pen(Color.FromArgb(226, 232, 240)))
                     e.Graphics.DrawRectangle(border, 0, 0, ctrl.Width - 1, ctrl.Height - 1);
-                using (SolidBrush br = new SolidBrush(accent))
-                    e.Graphics.FillRectangle(br, 0, 0, S(4), ctrl.Height);
+                using (SolidBrush br = new SolidBrush(barColor))
+                    e.Graphics.FillRectangle(br, 0, 0, S(3), ctrl.Height);
             };
 
-            Label lblT = new Label();
-            lblT.Text = title;
-            lblT.Font = new Font("Segoe UI", 7.75F, FontStyle.Bold);
-            lblT.ForeColor = Color.FromArgb(100, 116, 139);
-            lblT.AutoSize = true;
-            lblT.Location = new Point(S(14), S(9));
-            outer.Controls.Add(lblT);
+            Label valRef = new Label();
+            valRef.Text = value;
+            valRef.UseMnemonic = false;
+            valRef.Font = _kpiValueFont;
+            valRef.ForeColor = Color.FromArgb(15, 23, 42);
+            valRef.AutoSize = false;
+            valRef.TextAlign = ContentAlignment.MiddleRight;
 
-            valueLabel = new Label();
-            valueLabel.Text = value;
-            valueLabel.Font = new Font("Segoe UI", 16.5F, FontStyle.Bold);
-            valueLabel.ForeColor = Color.FromArgb(15, 23, 42);
-            valueLabel.AutoSize = true;
-            valueLabel.Location = new Point(S(13), S(24));
-            outer.Controls.Add(valueLabel);
+            Label titleRef = new Label();
+            titleRef.Text = title;
+            titleRef.UseMnemonic = false;
+            titleRef.Font = _kpiTitleFont;
+            titleRef.ForeColor = Color.FromArgb(71, 85, 105);
+            titleRef.AutoSize = false;
+            titleRef.AutoEllipsis = true;
 
-            subLabel = new Label();
-            subLabel.Text = sub;
-            subLabel.Font = new Font("Segoe UI", 8F, FontStyle.Regular);
-            subLabel.ForeColor = Color.FromArgb(100, 116, 139);
-            subLabel.AutoSize = true;
-            subLabel.Location = new Point(S(14), S(54));
-            outer.Controls.Add(subLabel);
+            Label subRef = new Label();
+            subRef.Text = sub;
+            subRef.UseMnemonic = false;
+            subRef.Font = _kpiSubFont;
+            subRef.ForeColor = Color.FromArgb(100, 116, 139);
+            subRef.AutoSize = false;
+            subRef.AutoEllipsis = true;
 
+            outer.Controls.Add(valRef);
+            outer.Controls.Add(titleRef);
+            outer.Controls.Add(subRef);
+            valRef.BringToFront();
+
+            Action layoutCard = delegate
+            {
+                int w = outer.ClientSize.Width;
+                int h = outer.ClientSize.Height;
+                if (w <= 0 || h <= 0) return;
+                int padL = S(9);
+                int padR = S(8);
+                int gap = S(6);
+                Size valSz = TextRenderer.MeasureText(
+                    valRef.Text ?? "0",
+                    valRef.Font,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                int maxValW = Math.Max(S(46), w / 2);
+                int valW = Math.Max(S(38), Math.Min(maxValW, valSz.Width + S(8)));
+                int valX = Math.Max(padL + S(44), w - padR - valW);
+                int actualValW = Math.Max(S(30), w - padR - valX);
+                valRef.SetBounds(valX, S(2), actualValW, Math.Max(S(20), h - S(4)));
+                int leftW = Math.Max(S(36), valX - padL - gap);
+                int titleH = Math.Max(S(14), (h - S(8)) / 2);
+                titleRef.SetBounds(padL, S(4), leftW, titleH);
+                subRef.SetBounds(padL, S(4) + titleH, leftW, Math.Max(S(12), h - S(6) - titleH));
+            };
+            outer.Resize += delegate { layoutCard(); };
+            outer.HandleCreated += delegate { layoutCard(); };
+            valRef.TextChanged += delegate { layoutCard(); };
+
+            titleLabel = titleRef;
+            valueLabel = valRef;
+            subLabel = subRef;
             return outer;
+        }
+
+        private void SetKpiCard(Panel card, Label titleLbl, Label valLbl, Label subLbl, string title, string value, string sub, Color accent)
+        {
+            if (titleLbl != null) titleLbl.Text = title;
+            if (valLbl != null) valLbl.Text = value;
+            if (subLbl != null) subLbl.Text = sub;
+            if (card != null)
+            {
+                card.Tag = accent;
+                card.Invalidate();
+            }
+        }
+
+        private void UpdateKpiStripForActiveTab()
+        {
+            if (_kpiCard1 == null || _kpiCard2 == null || _kpiCard3 == null || _kpiCard4 == null)
+                return;
+
+            string ptFilter = (_cboPatientType != null && _cboPatientType.SelectedItem != null)
+                ? _cboPatientType.SelectedItem.ToString()
+                : "Tất cả";
+            string shiftFilter = (_cboShift != null && _cboShift.SelectedItem != null)
+                ? _cboShift.SelectedItem.ToString()
+                : ShiftFilter.All;
+            string shiftNote = (shiftFilter != ShiftFilter.All) ? " • đã lọc giờ" : "";
+
+            List<CaseRecord> allRecs = _filteredRecords ?? new List<CaseRecord>();
+            int allTotal = allRecs.Sum(r => GetEffectiveCount(r, ptFilter));
+            int tabIdx = (_tabs != null) ? _tabs.SelectedIndex : 0;
+
+            if (tabIdx == 1 || tabIdx == 3)
+            {
+                List<CaseRecord> usRecs = allRecs.Where(r => r.IsUltrasound).ToList();
+                int usTotal = usRecs.Sum(r => GetEffectiveCount(r, ptFilter));
+                int usDocs = usRecs.Select(r => r.NguoiDuyet).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+                int usOut = usRecs.Sum(r => ptFilter == "Nội trú" ? 0 : r.LuotNgoaiTru);
+                int usIn = usRecs.Sum(r => ptFilter == "Ngoại trú" ? 0 : r.LuotNoiTru);
+                int saTim = usRecs.Where(r => r.LoaiSieuAm == "Siêu âm Tim").Sum(r => GetEffectiveCount(r, ptFilter));
+                int saTq = usTotal - saTim;
+                double usPct = allTotal > 0 ? (usTotal * 100.0 / allTotal) : 0.0;
+
+                SetKpiCard(_kpiCard1, _kpiTotalTitle, _kpiTotalVal, _kpiTotalSub,
+                    "TỔNG SIÊU ÂM ĐÃ DUYỆT", usTotal.ToString("N0"),
+                    "Chỉ định SA đã duyệt (gồm Tim)" + shiftNote,
+                    Color.FromArgb(2, 132, 199));
+                SetKpiCard(_kpiCard2, _kpiDoctorsTitle, _kpiDoctorsVal, _kpiDoctorsSub,
+                    "BÁC SĨ DUYỆT SIÊU ÂM", usDocs.ToString("N0"),
+                    "BS duyệt Siêu âm",
+                    Color.FromArgb(99, 102, 241));
+                SetKpiCard(_kpiCard3, _kpiOutInTitle, _kpiOutInVal, _kpiOutInSub,
+                    "SA NGOẠI TRÚ / NỘI TRÚ", usOut.ToString("N0") + " / " + usIn.ToString("N0"),
+                    "Ca siêu âm đã duyệt",
+                    Color.FromArgb(16, 185, 129));
+                SetKpiCard(_kpiCard4, _kpiUsTitle, _kpiUsVal, _kpiUsSub,
+                    "SA TQ / SA TIM ĐÃ DUYỆT", saTq.ToString("N0") + " / " + saTim.ToString("N0"),
+                    usPct.ToString("0.0", CultureInfo.InvariantCulture) + "% tổng ca CĐHA",
+                    Color.FromArgb(217, 119, 6));
+                return;
+            }
+
+            if (tabIdx == 4)
+            {
+                List<CaseRecord> xqRecs = allRecs.Where(r => r.GroupBucket == "X-Quang").ToList();
+                int xqTotal = xqRecs.Sum(r => GetEffectiveCount(r, ptFilter));
+                int xqDocs = xqRecs.Select(r => r.NguoiDuyet).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+                int xqOut = xqRecs.Sum(r => ptFilter == "Nội trú" ? 0 : r.LuotNgoaiTru);
+                int xqIn = xqRecs.Sum(r => ptFilter == "Ngoại trú" ? 0 : r.LuotNoiTru);
+                int xqKts = xqRecs.Where(r => r.LoaiXQuang == "X-Quang (KTS)").Sum(r => GetEffectiveCount(r, ptFilter));
+                int xqOther = xqTotal - xqKts;
+                double xqPct = allTotal > 0 ? (xqTotal * 100.0 / allTotal) : 0.0;
+
+                SetKpiCard(_kpiCard1, _kpiTotalTitle, _kpiTotalVal, _kpiTotalSub,
+                    "TỔNG X-QUANG ĐÃ DUYỆT", xqTotal.ToString("N0"),
+                    "Chỉ định XQ đã duyệt" + shiftNote,
+                    Color.FromArgb(2, 132, 199));
+                SetKpiCard(_kpiCard2, _kpiDoctorsTitle, _kpiDoctorsVal, _kpiDoctorsSub,
+                    "BÁC SĨ DUYỆT X-QUANG", xqDocs.ToString("N0"),
+                    "BS duyệt X-Quang",
+                    Color.FromArgb(99, 102, 241));
+                SetKpiCard(_kpiCard3, _kpiOutInTitle, _kpiOutInVal, _kpiOutInSub,
+                    "XQ NGOẠI TRÚ / NỘI TRÚ", xqOut.ToString("N0") + " / " + xqIn.ToString("N0"),
+                    "Ca X-Quang đã duyệt",
+                    Color.FromArgb(16, 185, 129));
+                SetKpiCard(_kpiCard4, _kpiUsTitle, _kpiUsVal, _kpiUsSub,
+                    "XQ (KTS) / XQ KHÁC", xqKts.ToString("N0") + " / " + xqOther.ToString("N0"),
+                    xqPct.ToString("0.0", CultureInfo.InvariantCulture) + "% tổng ca CĐHA",
+                    Color.FromArgb(13, 148, 136));
+                return;
+            }
+
+            int uniquePatients = ShiftFilter.CountUniquePatients(allRecs);
+            int outCases = allRecs.Sum(r => ptFilter == "Nội trú" ? 0 : r.LuotNgoaiTru);
+            int inCases = allRecs.Sum(r => ptFilter == "Ngoại trú" ? 0 : r.LuotNoiTru);
+            int doctorCount = allRecs.Select(r => r.NguoiDuyet).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            int usCases = allRecs.Where(r => r.GroupBucket == "Siêu âm").Sum(r => GetEffectiveCount(r, ptFilter));
+            double usAllPct = allTotal > 0 ? (usCases * 100.0 / allTotal) : 0.0;
+
+            SetKpiCard(_kpiCard1, _kpiTotalTitle, _kpiTotalVal, _kpiTotalSub,
+                "TỔNG CA ĐÃ DUYỆT", allTotal.ToString("N0"),
+                "Chỉ định đã duyệt (" + uniquePatients.ToString("N0") + " BN)" + shiftNote,
+                Color.FromArgb(2, 132, 199));
+            SetKpiCard(_kpiCard2, _kpiDoctorsTitle, _kpiDoctorsVal, _kpiDoctorsSub,
+                "SỐ BÁC SĨ DUYỆT", doctorCount.ToString("N0"),
+                "Trong danh sách lọc",
+                Color.FromArgb(99, 102, 241));
+            SetKpiCard(_kpiCard3, _kpiOutInTitle, _kpiOutInVal, _kpiOutInSub,
+                "NGOẠI TRÚ / NỘI TRÚ", outCases.ToString("N0") + " / " + inCases.ToString("N0"),
+                "Phân tách ca đã duyệt",
+                Color.FromArgb(16, 185, 129));
+            SetKpiCard(_kpiCard4, _kpiUsTitle, _kpiUsVal, _kpiUsSub,
+                "TỔNG SIÊU ÂM ĐÃ DUYỆT", usCases.ToString("N0"),
+                "Gồm Tim • " + usAllPct.ToString("0.0", CultureInfo.InvariantCulture) + "% tổng ca",
+                Color.FromArgb(217, 119, 6));
         }
 
         private static Button CreateButton(string text, Color bg, int width, int height)
@@ -1616,6 +2114,7 @@ namespace HisStats
             Button btn = new Button();
             btn.Text = text;
             btn.Size = new Size(width, height);
+            btn.Padding = Padding.Empty;
             btn.FlatStyle = FlatStyle.Flat;
             btn.FlatAppearance.BorderSize = 0;
             btn.BackColor = bg;
@@ -1629,7 +2128,10 @@ namespace HisStats
         {
             Button btn = new Button();
             btn.Text = text;
-            btn.Size = new Size(width, S(24));
+            btn.Size = new Size(width, S(23));
+            btn.Padding = Padding.Empty;
+            btn.TextAlign = ContentAlignment.MiddleCenter;
+            btn.UseCompatibleTextRendering = false;
             btn.FlatStyle = FlatStyle.Flat;
             btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
             btn.FlatAppearance.BorderSize = 1;
@@ -1638,6 +2140,189 @@ namespace HisStats
             btn.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular);
             btn.Cursor = Cursors.Hand;
             return btn;
+        }
+
+        private void SetTopCardCollapsed(bool collapsed)
+        {
+            _topCardCollapsed = collapsed;
+            if (_btnToggleCompact != null)
+                _btnToggleCompact.Text = collapsed ? "▼" : "▲";
+
+            Control[] collapsible = new Control[]
+            {
+                _chkFilterCdhaOnHis, _btnPickCdhaGroups, _chkShowFloating, _chkFastHiddenExport, _pnlExportTime,
+                _lblDoc, _cboDoctor, _btnOnlyMe,
+                _lblGrp, _cboGroup,
+                _lblUs, _cboUsType,
+                _lblPt, _cboPatientType,
+                _lblShift, _cboShift,
+                _lblSearch, _txtSearchService
+            };
+            for (int i = 0; i < collapsible.Length; i++)
+            {
+                if (collapsible[i] != null)
+                    collapsible[i].Visible = !collapsed;
+            }
+            if (_pnlTop != null)
+                _pnlTop.Height = collapsed ? S(40) : S(102);
+            LayoutTopCard();
+            if (_cardFetch != null) _cardFetch.Invalidate();
+        }
+
+        private void LayoutTopCard()
+        {
+            if (_cardFetch == null || _btnOpenExcel == null || _btnFetchHis == null || _btnToggleCompact == null)
+                return;
+
+            int cardW = _cardFetch.ClientSize.Width;
+            if (cardW < S(400)) cardW = S(880);
+            int padX = S(8);
+            int gap = S(4);
+
+            // Row 1 (y = S(4), h = S(25))
+            int r1Y = S(4);
+            int r1H = S(25);
+            int r1LblY = r1Y + S(5);
+
+            int toggleX = cardW - padX - _btnToggleCompact.Width;
+            _btnToggleCompact.SetBounds(toggleX, r1Y, _btnToggleCompact.Width, r1H);
+
+            int openX = toggleX - gap - _btnOpenExcel.Width;
+            _btnOpenExcel.SetBounds(openX, r1Y, _btnOpenExcel.Width, r1H);
+
+            int rightBeforeFetch = openX;
+            if (_btnCancelFetch != null && _btnCancelFetch.Visible)
+            {
+                int cancelX = openX - gap - _btnCancelFetch.Width;
+                _btnCancelFetch.SetBounds(cancelX, r1Y, _btnCancelFetch.Width, r1H);
+                rightBeforeFetch = cancelX;
+            }
+
+            int fetchX = rightBeforeFetch - gap - _btnFetchHis.Width;
+            _btnFetchHis.SetBounds(fetchX, r1Y, _btnFetchHis.Width, r1H);
+
+            int lx = padX;
+            _lblFrom.Location = new Point(lx, r1LblY);
+            lx += _lblFrom.PreferredWidth + S(3);
+            _dtFrom.SetBounds(lx, r1Y + S(1), S(88), S(23));
+            lx += _dtFrom.Width + S(6);
+
+            _lblTo.Location = new Point(lx, r1LblY);
+            lx += _lblTo.PreferredWidth + S(3);
+            _dtTo.SetBounds(lx, r1Y + S(1), S(88), S(23));
+            lx += _dtTo.Width + S(6);
+
+            Button[] chips = new Button[] { _btnToday, _btnYest, _btn7d, _btnMonth };
+            for (int i = 0; i < chips.Length; i++)
+            {
+                Size measured = TextRenderer.MeasureText(
+                    chips[i].Text,
+                    chips[i].Font,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                int cw = Math.Max(S(46), measured.Width + S(14));
+                if (lx + cw > fetchX - S(4))
+                {
+                    int remain = Math.Max(S(36), fetchX - S(4) - lx);
+                    cw = Math.Min(cw, remain);
+                }
+                chips[i].SetBounds(lx, r1Y + S(1), cw, S(23));
+                lx += cw + S(3);
+            }
+
+            if (_topCardCollapsed)
+                return;
+
+            // Row 2 (y = S(32), h = S(21))
+            int r2Y = S(32);
+            int badgeW = Math.Max(S(180), cardW - padX - fetchX);
+            _pnlExportTime.SetBounds(fetchX, r2Y, badgeW, S(21));
+
+            int rx = padX;
+            int cbY = r2Y + S(2);
+            _chkFilterCdhaOnHis.Location = new Point(rx, cbY);
+            rx += _chkFilterCdhaOnHis.PreferredSize.Width + S(4);
+
+            Size pickMeasured = TextRenderer.MeasureText(
+                _btnPickCdhaGroups.Text,
+                _btnPickCdhaGroups.Font,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            int pickW = Math.Max(S(80), pickMeasured.Width + S(14));
+            _btnPickCdhaGroups.SetBounds(rx, r2Y, pickW, S(21));
+            rx += pickW + S(10);
+
+            int floatW = _chkShowFloating.PreferredSize.Width;
+            int fastW = _chkFastHiddenExport.PreferredSize.Width;
+            int availForOpts = _pnlExportTime.Left - S(6) - rx;
+            if (availForOpts >= floatW + S(10) + fastW)
+            {
+                _chkShowFloating.Text = "Nút Thống kê (RIS03)";
+                _chkFastHiddenExport.Text = "Xuất nhanh tab ẩn";
+            }
+            else
+            {
+                _chkShowFloating.Text = "Nút RIS03";
+                _chkFastHiddenExport.Text = "Xuất ẩn";
+            }
+            _chkShowFloating.Location = new Point(rx, cbY);
+            rx += _chkShowFloating.PreferredSize.Width + S(8);
+            _chkFastHiddenExport.Location = new Point(rx, cbY);
+
+            // Row 3 (y = S(63), h = S(23)) — single responsive filter row
+            int r3Y = S(63);
+            int r3LblY = r3Y + S(4);
+            int r3H = S(23);
+            int ctrlGap = S(6);
+
+            int fixedW =
+                _lblDoc.PreferredWidth + S(2) + S(2) + S(36) + ctrlGap +
+                _lblGrp.PreferredWidth + S(2) + ctrlGap +
+                _lblUs.PreferredWidth + S(2) + ctrlGap +
+                _lblPt.PreferredWidth + S(2) + ctrlGap +
+                _lblShift.PreferredWidth + S(2) + ctrlGap +
+                _lblSearch.PreferredWidth + S(2);
+
+            int flexTotal = Math.Max(S(320), (cardW - padX * 2) - fixedW);
+            int wDoc = Math.Max(S(78), (int)Math.Floor(flexTotal * 0.24));
+            int wGrp = Math.Max(S(68), (int)Math.Floor(flexTotal * 0.19));
+            int wUs = Math.Max(S(62), (int)Math.Floor(flexTotal * 0.16));
+            int wPt = Math.Max(S(56), (int)Math.Floor(flexTotal * 0.11));
+            int wShift = Math.Max(S(66), (int)Math.Floor(flexTotal * 0.17));
+            int wSearch = Math.Max(S(46), flexTotal - wDoc - wGrp - wUs - wPt - wShift);
+
+            int fx = padX;
+            _lblDoc.Location = new Point(fx, r3LblY);
+            fx += _lblDoc.PreferredWidth + S(2);
+            _cboDoctor.SetBounds(fx, r3Y, wDoc, r3H);
+            fx += wDoc + S(2);
+            _btnOnlyMe.SetBounds(fx, r3Y, S(36), S(22));
+            fx += S(36) + ctrlGap;
+
+            _lblGrp.Location = new Point(fx, r3LblY);
+            fx += _lblGrp.PreferredWidth + S(2);
+            _cboGroup.SetBounds(fx, r3Y, wGrp, r3H);
+            fx += wGrp + ctrlGap;
+
+            _lblUs.Location = new Point(fx, r3LblY);
+            fx += _lblUs.PreferredWidth + S(2);
+            _cboUsType.SetBounds(fx, r3Y, wUs, r3H);
+            fx += wUs + ctrlGap;
+
+            _lblPt.Location = new Point(fx, r3LblY);
+            fx += _lblPt.PreferredWidth + S(2);
+            _cboPatientType.SetBounds(fx, r3Y, wPt, r3H);
+            fx += wPt + ctrlGap;
+
+            _lblShift.Location = new Point(fx, r3LblY);
+            fx += _lblShift.PreferredWidth + S(2);
+            _cboShift.SetBounds(fx, r3Y, wShift, r3H);
+            fx += wShift + ctrlGap;
+
+            _lblSearch.Location = new Point(fx, r3LblY);
+            fx += _lblSearch.PreferredWidth + S(2);
+            int maxSearchW = Math.Max(S(40), (cardW - padX) - fx);
+            _txtSearchService.SetBounds(fx, r3Y, Math.Min(wSearch, maxSearchW), S(22));
         }
 
         private static void DrawCardBorder(object sender, PaintEventArgs e)
@@ -1664,6 +2349,9 @@ namespace HisStats
                 if (_exportTimeAgeTimer != null) { _exportTimeAgeTimer.Stop(); _exportTimeAgeTimer.Dispose(); _exportTimeAgeTimer = null; }
                 if (_exportTimeToolTip != null) { _exportTimeToolTip.Dispose(); _exportTimeToolTip = null; }
                 if (_exportTimeFont != null) { _exportTimeFont.Dispose(); }
+                if (_kpiTitleFont != null) _kpiTitleFont.Dispose();
+                if (_kpiValueFont != null) _kpiValueFont.Dispose();
+                if (_kpiSubFont != null) _kpiSubFont.Dispose();
                 if (_gridBoldFont != null) _gridBoldFont.Dispose();
                 if (_panelFont != null) _panelFont.Dispose();
             }
@@ -1787,8 +2475,10 @@ namespace HisStats
 
         internal bool VerifyTopCardExportTimeLayoutForTest()
         {
-            if (_pnlExportTime == null || _btnFetchHis == null || _btnOpenExcel == null || _chkFastHiddenExport == null)
+            if (_pnlExportTime == null || _btnFetchHis == null || _btnOpenExcel == null || _chkFastHiddenExport == null || _btnToggleCompact == null)
                 return false;
+
+            LayoutTopCard();
             if (_pnlExportTime.Left != _btnFetchHis.Left) return false;
             if (_pnlExportTime.Top < _btnFetchHis.Bottom) return false;
 
@@ -1796,71 +2486,54 @@ namespace HisStats
             if (card == null) return false;
             int maxRight = card.ClientSize.Width - S(4);
 
-            Rectangle badge = _pnlExportTime.Bounds;
-            Control[] filters = new Control[]
+            // Row 1
+            Control[] row1 = new Control[]
             {
-                _cboDoctor, _btnOnlyMe, _cboGroup, _cboUsType, _cboPatientType,
-                _cboShift, _txtSearchService, _chkShowFloating, _chkFastHiddenExport
+                _lblFrom, _dtFrom, _lblTo, _dtTo, _btnToday, _btnYest, _btn7d, _btnMonth,
+                _btnFetchHis, _btnOpenExcel, _btnToggleCompact
             };
-            for (int i = 0; i < filters.Length; i++)
+            for (int i = 0; i < row1.Length; i++)
             {
-                if (filters[i] != null && badge.IntersectsWith(filters[i].Bounds))
-                    return false;
-            }
-
-            // Row 1 right cluster vs left controls
-            List<Control> row1 = new List<Control>();
-            foreach (Control c in card.Controls)
-            {
-                if (c != _pnlExportTime && c.Visible && c.Top < S(38))
-                    row1.Add(c);
-            }
-            for (int i = 0; i < row1.Count; i++)
-            {
+                if (row1[i] == null || !row1[i].Visible) continue;
                 if (row1[i].Right > maxRight) return false;
-                for (int j = i + 1; j < row1.Count; j++)
+                for (int j = i + 1; j < row1.Length; j++)
                 {
-                    if (row1[i].Bounds.IntersectsWith(row1[j].Bounds))
+                    if (row1[j] != null && row1[j].Visible && row1[i].Bounds.IntersectsWith(row1[j].Bounds))
                         return false;
                 }
             }
 
-            PositionCdhaGroupPicker();
-            Control[] row15 = new Control[] { _chkFilterCdhaOnHis, _btnPickCdhaGroups, _pnlExportTime };
-            for (int i = 0; i < row15.Length; i++)
-            {
-                if (row15[i] == null) continue;
-                if (row15[i].Right > maxRight) return false;
-                for (int j = i + 1; j < row15.Length; j++)
-                {
-                    if (row15[j] != null && row15[i].Bounds.IntersectsWith(row15[j].Bounds))
-                        return false;
-                }
-            }
-
-            Control[] row2 = new Control[] { _cboDoctor, _btnOnlyMe, _cboGroup, _cboUsType, _cboPatientType };
+            // Row 2
+            Control[] row2 = new Control[] { _chkFilterCdhaOnHis, _btnPickCdhaGroups, _chkShowFloating, _chkFastHiddenExport, _pnlExportTime };
             for (int i = 0; i < row2.Length; i++)
             {
-                if (row2[i] == null) continue;
+                if (row2[i] == null || !row2[i].Visible) continue;
                 if (row2[i].Right > maxRight) return false;
                 for (int j = i + 1; j < row2.Length; j++)
                 {
-                    if (row2[j] != null && row2[i].Bounds.IntersectsWith(row2[j].Bounds))
+                    if (row2[j] != null && row2[j].Visible && row2[i].Bounds.IntersectsWith(row2[j].Bounds))
                         return false;
                 }
             }
 
-            Control[] row3 = new Control[] { _cboShift, _txtSearchService, _chkShowFloating, _chkFastHiddenExport };
+            // Row 3
+            Control[] row3 = new Control[]
+            {
+                _lblDoc, _cboDoctor, _btnOnlyMe, _lblGrp, _cboGroup,
+                _lblUs, _cboUsType, _lblPt, _cboPatientType,
+                _lblShift, _cboShift, _lblSearch, _txtSearchService
+            };
             for (int i = 0; i < row3.Length; i++)
             {
-                if (row3[i] == null) continue;
+                if (row3[i] == null || !row3[i].Visible) continue;
                 if (row3[i].Right > maxRight) return false;
                 for (int j = i + 1; j < row3.Length; j++)
                 {
-                    if (row3[j] != null && row3[i].Bounds.IntersectsWith(row3[j].Bounds))
+                    if (row3[j] != null && row3[j].Visible && row3[i].Bounds.IntersectsWith(row3[j].Bounds))
                         return false;
                 }
             }
+
             return true;
         }
 
@@ -1872,11 +2545,7 @@ namespace HisStats
 
         private void PositionCdhaGroupPicker()
         {
-            if (_chkFilterCdhaOnHis == null || _btnPickCdhaGroups == null)
-                return;
-            int minX = _chkFilterCdhaOnHis.Left + _chkFilterCdhaOnHis.PreferredSize.Width;
-            int rightEdge = Math.Max(_chkFilterCdhaOnHis.Right, minX);
-            _btnPickCdhaGroups.Location = new Point(rightEdge + S(6), S(39));
+            LayoutTopCard();
         }
 
         private void ShowCdhaGroupPickerDropdown()
@@ -2055,6 +2724,8 @@ namespace HisStats
                 _selectedUsDocBreakdown = "";
                 _selectedUsDocCatFilter = "";
                 _selectedUsTypeDrilldown = "";
+                _selectedUsTimeBucketDrilldown = ShiftFilter.UsBucketAll;
+                UpdateUsSummaryCardHighlights();
                 _selectedXqTypeDrilldown = "";
                 _selectedDailyDateKey = "";
                 if (_btnResetDailyFilter != null) _btnResetDailyFilter.Visible = false;
@@ -2177,6 +2848,8 @@ namespace HisStats
                         _selectedUsDocBreakdown = "";
                         _selectedUsDocCatFilter = "";
                         _selectedUsTypeDrilldown = "";
+                        _selectedUsTimeBucketDrilldown = ShiftFilter.UsBucketAll;
+                        UpdateUsSummaryCardHighlights();
                         _selectedXqTypeDrilldown = "";
                         _selectedDailyDateKey = "";
                         if (_btnResetDailyFilter != null) _btnResetDailyFilter.Visible = false;
@@ -2229,6 +2902,8 @@ namespace HisStats
                 return imagingRecords;
             if (grpFilter == OnlyUltrasoundToken)
                 return imagingRecords.Where(r => r.GroupBucket == "Siêu âm");
+            if (grpFilter == GeneralUltrasoundToken)
+                return imagingRecords.Where(r => r.GroupBucket == "Siêu âm" && UltrasoundClassifier.NormalizeText(r.NhomDichVu) == "sieu am");
             if (grpFilter == OnlyXQuangToken)
                 return imagingRecords.Where(r => r.GroupBucket == "X-Quang");
             if (grpFilter == OnlyCtToken)
@@ -2253,17 +2928,61 @@ namespace HisStats
             _cboGroup.Items.Clear();
             _cboGroup.Items.Add(AllCdhaToken);
             _cboGroup.Items.Add(OnlyUltrasoundToken);
-            _cboGroup.Items.Add(OnlyXQuangToken);
-            _cboGroup.Items.Add(OnlyCtToken);
-            _cboGroup.Items.Add(OnlyMriToken);
-            List<string> groups = imaging
+
+            List<string> rawUsGroups = imaging
+                .Where(r => r.GroupBucket == "Siêu âm" && !string.IsNullOrEmpty(r.NhomDichVu))
                 .Select(r => r.NhomDichVu)
-                .Where(s => !string.IsNullOrEmpty(s))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(s => s)
                 .ToList();
-            for (int i = 0; i < groups.Count; i++)
-                _cboGroup.Items.Add(groups[i]);
+            bool hasGeneralUs = rawUsGroups.Any(s => UltrasoundClassifier.NormalizeText(s) == "sieu am");
+            if (hasGeneralUs)
+                _cboGroup.Items.Add(GeneralUltrasoundToken);
+            for (int i = 0; i < rawUsGroups.Count; i++)
+            {
+                if (UltrasoundClassifier.NormalizeText(rawUsGroups[i]) == "sieu am")
+                    continue;
+                _cboGroup.Items.Add(rawUsGroups[i]);
+            }
+
+            _cboGroup.Items.Add(OnlyXQuangToken);
+            List<string> rawXqGroups = imaging
+                .Where(r => r.GroupBucket == "X-Quang" && !string.IsNullOrEmpty(r.NhomDichVu))
+                .Select(r => r.NhomDichVu)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(s => s)
+                .ToList();
+            if (rawXqGroups.Count > 1)
+            {
+                for (int i = 0; i < rawXqGroups.Count; i++)
+                    _cboGroup.Items.Add(rawXqGroups[i]);
+            }
+
+            _cboGroup.Items.Add(OnlyCtToken);
+            List<string> rawCtGroups = imaging
+                .Where(r => r.GroupBucket == "CT" && !string.IsNullOrEmpty(r.NhomDichVu))
+                .Select(r => r.NhomDichVu)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(s => s)
+                .ToList();
+            if (rawCtGroups.Count > 1)
+            {
+                for (int i = 0; i < rawCtGroups.Count; i++)
+                    _cboGroup.Items.Add(rawCtGroups[i]);
+            }
+
+            _cboGroup.Items.Add(OnlyMriToken);
+            List<string> rawMriGroups = imaging
+                .Where(r => r.GroupBucket == "MRI" && !string.IsNullOrEmpty(r.NhomDichVu))
+                .Select(r => r.NhomDichVu)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(s => s)
+                .ToList();
+            if (rawMriGroups.Count > 1)
+            {
+                for (int i = 0; i < rawMriGroups.Count; i++)
+                    _cboGroup.Items.Add(rawMriGroups[i]);
+            }
             _cboGroup.SelectedIndex = 0;
 
             _cboUsType.Items.Clear();
@@ -2376,12 +3095,7 @@ namespace HisStats
             if (_currentReport == null)
             {
                 _filteredRecords = new List<CaseRecord>();
-                _kpiTotalVal.Text = "0";
-                _kpiTotalSub.Text = "0 bệnh nhân";
-                _kpiDoctorsVal.Text = "0";
-                _kpiOutInVal.Text = "0 / 0";
-                _kpiUsVal.Text = "0";
-                _kpiUsSub.Text = "0% tổng số ca";
+                UpdateKpiStripForActiveTab();
                 if (_lblMatrixTotalBar != null) _lblMatrixTotalBar.Text = "TỔNG CỘNG: 0 ca";
                 if (_lblUsDocTotalBar != null) _lblUsDocTotalBar.Text = "TỔNG SIÊU ÂM: 0 ca";
                 if (_gridUsDoctors != null) _gridUsDoctors.DataSource = null;
@@ -2428,24 +3142,15 @@ namespace HisStats
 
             _filteredRecords = q.ToList();
 
-            // Update KPIs
+            // Update KPIs (tab-aware)
             int totalCases = _filteredRecords.Sum(r => GetEffectiveCount(r, ptFilter));
             int uniquePatients = ShiftFilter.CountUniquePatients(_filteredRecords);
-            int outCases = _filteredRecords.Sum(r => ptFilter == "Nội trú" ? 0 : r.LuotNgoaiTru);
-            int inCases = _filteredRecords.Sum(r => ptFilter == "Ngoại trú" ? 0 : r.LuotNoiTru);
             int doctorCount = _filteredRecords.Select(r => r.NguoiDuyet).Distinct(StringComparer.OrdinalIgnoreCase).Count();
             int usCases = _filteredRecords.Where(r => r.GroupBucket == "Siêu âm").Sum(r => GetEffectiveCount(r, ptFilter));
             int xqCases = _filteredRecords.Where(r => r.GroupBucket == "X-Quang").Sum(r => GetEffectiveCount(r, ptFilter));
             int ctCases = _filteredRecords.Where(r => r.GroupBucket == "CT").Sum(r => GetEffectiveCount(r, ptFilter));
             int mriCases = _filteredRecords.Where(r => r.GroupBucket == "MRI").Sum(r => GetEffectiveCount(r, ptFilter));
-            double usPct = totalCases > 0 ? (usCases * 100.0 / totalCases) : 0.0;
-
-            _kpiTotalVal.Text = totalCases.ToString("N0");
-            _kpiTotalSub.Text = uniquePatients.ToString("N0") + " bệnh nhân" + (shiftFilter != ShiftFilter.All ? " • đã lọc khung giờ" : "");
-            _kpiDoctorsVal.Text = doctorCount.ToString("N0");
-            _kpiOutInVal.Text = outCases.ToString("N0") + " / " + inCases.ToString("N0");
-            _kpiUsVal.Text = usCases.ToString("N0");
-            _kpiUsSub.Text = usPct.ToString("0.0", CultureInfo.InvariantCulture) + "% tổng số ca";
+            UpdateKpiStripForActiveTab();
 
             RenderDoctorGrid(ptFilter);
             RenderDoctorDetailGrids(ptFilter);
@@ -3713,6 +4418,9 @@ namespace HisStats
             dt.Columns.Add("Loại Siêu âm", typeof(string));
             dt.Columns.Add("Tổng ca", typeof(int));
             dt.Columns.Add("Số BN", typeof(int));
+            dt.Columns.Add("Trực (0h-6h)", typeof(int));
+            dt.Columns.Add("Ngoài giờ (6h-7h)", typeof(int));
+            dt.Columns.Add("Hành chính (sau 7h)", typeof(int));
             dt.Columns.Add("Tỷ lệ (%)", typeof(string));
             dt.Columns.Add("Số bác sĩ", typeof(int));
             dt.Columns.Add("Ngoại trú", typeof(int));
@@ -3720,6 +4428,37 @@ namespace HisStats
 
             List<CaseRecord> usRecs = _filteredRecords.Where(r => r.IsUltrasound).ToList();
             int totalUs = usRecs.Sum(x => GetEffectiveCount(x, ptFilter));
+            int totalUsBn = ShiftFilter.CountUniquePatients(usRecs);
+            int totalSaTim = usRecs.Where(x => x.LoaiSieuAm == "Siêu âm Tim").Sum(x => GetEffectiveCount(x, ptFilter));
+            int total0to6 = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketDuty0To6).Sum(x => GetEffectiveCount(x, ptFilter));
+            int total6to7 = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketAfter6To7).Sum(x => GetEffectiveCount(x, ptFilter));
+            int totalAfter7 = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketOfficeAfter7).Sum(x => GetEffectiveCount(x, ptFilter));
+            int totalUnknown = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketUnknown).Sum(x => GetEffectiveCount(x, ptFilter));
+
+            if (_lblUsCardAllVal != null)
+            {
+                _lblUsCardAllVal.Text = totalUs.ToString("N0");
+                _lblUsCardAllSub.Text = string.Format("{0:N0} BN • SA Tim: {1:N0}", totalUsBn, totalSaTim);
+            }
+            if (_lblUsCard0To6Val != null)
+            {
+                double pct = totalUs > 0 ? (total0to6 * 100.0 / totalUs) : 0.0;
+                _lblUsCard0To6Val.Text = total0to6.ToString("N0");
+                _lblUsCard0To6Sub.Text = pct.ToString("0.0", CultureInfo.InvariantCulture) + "% tổng SA";
+            }
+            if (_lblUsCard6To7Val != null)
+            {
+                double pct = totalUs > 0 ? (total6to7 * 100.0 / totalUs) : 0.0;
+                _lblUsCard6To7Val.Text = total6to7.ToString("N0");
+                _lblUsCard6To7Sub.Text = pct.ToString("0.0", CultureInfo.InvariantCulture) + "% tổng SA";
+            }
+            if (_lblUsCardAfter7Val != null)
+            {
+                double pct = totalUs > 0 ? (totalAfter7 * 100.0 / totalUs) : 0.0;
+                _lblUsCardAfter7Val.Text = totalAfter7.ToString("N0");
+                _lblUsCardAfter7Sub.Text = pct.ToString("0.0", CultureInfo.InvariantCulture) + "% tổng SA" +
+                    (totalUnknown > 0 ? (" • " + totalUnknown + " rõ?") : "");
+            }
 
             var rows = usRecs
                 .GroupBy(r => string.IsNullOrEmpty(r.LoaiSieuAm) ? "Siêu âm khác" : r.LoaiSieuAm, StringComparer.OrdinalIgnoreCase)
@@ -3728,6 +4467,9 @@ namespace HisStats
                     Loai = g.Key,
                     Total = g.Sum(x => GetEffectiveCount(x, ptFilter)),
                     Patients = ShiftFilter.CountUniquePatients(g),
+                    B0to6 = g.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketDuty0To6).Sum(x => GetEffectiveCount(x, ptFilter)),
+                    B6to7 = g.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketAfter6To7).Sum(x => GetEffectiveCount(x, ptFilter)),
+                    BAfter7 = g.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketOfficeAfter7).Sum(x => GetEffectiveCount(x, ptFilter)),
                     Out = g.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru),
                     In = g.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru),
                     Docs = g.Select(x => x.NguoiDuyet).Distinct(StringComparer.OrdinalIgnoreCase).Count()
@@ -3738,21 +4480,61 @@ namespace HisStats
             for (int i = 0; i < rows.Count; i++)
             {
                 double pct = totalUs > 0 ? (rows[i].Total * 100.0 / totalUs) : 0.0;
-                dt.Rows.Add(i + 1, rows[i].Loai, rows[i].Total, rows[i].Patients,
-                    pct.ToString("0.0", CultureInfo.InvariantCulture) + "%", rows[i].Docs, rows[i].Out, rows[i].In);
+                dt.Rows.Add(
+                    i + 1, rows[i].Loai, rows[i].Total, rows[i].Patients,
+                    rows[i].B0to6, rows[i].B6to7, rows[i].BAfter7,
+                    pct.ToString("0.0", CultureInfo.InvariantCulture) + "%",
+                    rows[i].Docs, rows[i].Out, rows[i].In);
             }
 
             _gridUsTypes.DataSource = dt;
             if (_gridUsTypes.Columns.Count > 0)
             {
-                _gridUsTypes.Columns["STT"].Width = 48;
+                _gridUsTypes.Columns["STT"].Width = 42;
                 _gridUsTypes.Columns["Loại Siêu âm"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-                _gridUsTypes.Columns["Tổng ca"].Width = 82;
-                _gridUsTypes.Columns["Số BN"].Width = 76;
-                _gridUsTypes.Columns["Tỷ lệ (%)"].Width = 82;
-                _gridUsTypes.Columns["Số bác sĩ"].Width = 82;
-                _gridUsTypes.Columns["Ngoại trú"].Width = 82;
-                _gridUsTypes.Columns["Nội trú"].Width = 82;
+                _gridUsTypes.Columns["Loại Siêu âm"].MinimumWidth = 140;
+                _gridUsTypes.Columns["Tổng ca"].Width = 68;
+                _gridUsTypes.Columns["Số BN"].Width = 60;
+                _gridUsTypes.Columns["Trực (0h-6h)"].Width = 82;
+                _gridUsTypes.Columns["Ngoài giờ (6h-7h)"].Width = 86;
+                _gridUsTypes.Columns["Hành chính (sau 7h)"].Width = 96;
+                _gridUsTypes.Columns["Tỷ lệ (%)"].Width = 68;
+                _gridUsTypes.Columns["Số bác sĩ"].Width = 66;
+                _gridUsTypes.Columns["Ngoại trú"].Width = 72;
+                _gridUsTypes.Columns["Nội trú"].Width = 66;
+                for (int c = 2; c < _gridUsTypes.Columns.Count; c++)
+                {
+                    _gridUsTypes.Columns[c].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+                }
+            }
+        }
+
+        private void OnUsTypesGridCellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex < 2 || _gridUsTypes == null) return;
+            string colName = _gridUsTypes.Columns[e.ColumnIndex].Name;
+            if (colName == "Tổng ca")
+            {
+                e.CellStyle.Font = _gridBoldFont;
+                e.CellStyle.ForeColor = Color.FromArgb(15, 23, 42);
+            }
+            else if (colName == "Trực (0h-6h)" || colName == "Ngoài giờ (6h-7h)" || colName == "Hành chính (sau 7h)")
+            {
+                int v;
+                if (e.Value != null && int.TryParse(Convert.ToString(e.Value), out v) && v == 0)
+                    e.CellStyle.ForeColor = Color.FromArgb(180, 190, 204);
+                else if (colName == "Trực (0h-6h)")
+                    e.CellStyle.ForeColor = Color.FromArgb(109, 40, 217);
+                else if (colName == "Ngoài giờ (6h-7h)")
+                    e.CellStyle.ForeColor = Color.FromArgb(180, 83, 9);
+                else
+                    e.CellStyle.ForeColor = Color.FromArgb(4, 120, 87);
+            }
+            else if (e.Value != null)
+            {
+                int v;
+                if (int.TryParse(Convert.ToString(e.Value), out v) && v == 0)
+                    e.CellStyle.ForeColor = Color.FromArgb(180, 190, 204);
             }
         }
 
@@ -3773,21 +4555,39 @@ namespace HisStats
             dt.Columns.Add("Tên dịch vụ (HIS)", typeof(string));
             dt.Columns.Add("Bác sĩ duyệt", typeof(string));
             dt.Columns.Add("Tổng ca", typeof(int));
+            dt.Columns.Add("Trực (0-6h)", typeof(int));
+            dt.Columns.Add("NG (6-7h)", typeof(int));
+            dt.Columns.Add("HC (>7h)", typeof(int));
             dt.Columns.Add("Ngoại trú", typeof(int));
             dt.Columns.Add("Nội trú", typeof(int));
 
             IEnumerable<CaseRecord> q = _filteredRecords.Where(r => r.IsUltrasound);
+            List<string> filterParts = new List<string>();
             if (!string.IsNullOrEmpty(_selectedUsTypeDrilldown))
             {
                 q = q.Where(r => string.Equals(
                     string.IsNullOrEmpty(r.LoaiSieuAm) ? "Siêu âm khác" : r.LoaiSieuAm,
                     _selectedUsTypeDrilldown,
                     StringComparison.OrdinalIgnoreCase));
-                _lblUsDetailHeader.Text = "Chi tiết loại Siêu âm: " + _selectedUsTypeDrilldown;
+                filterParts.Add(_selectedUsTypeDrilldown);
+            }
+            if (!string.IsNullOrEmpty(_selectedUsTimeBucketDrilldown) &&
+                _selectedUsTimeBucketDrilldown != ShiftFilter.UsBucketAll)
+            {
+                string targetBucket = _selectedUsTimeBucketDrilldown;
+                q = q.Where(r => ShiftFilter.ClassifyUltrasoundDayTimeBucket(r.ThoiGianDuyet) == targetBucket);
+                filterParts.Add(ShiftFilter.GetUltrasoundDayTimeBucketLabel(targetBucket));
+            }
+
+            if (filterParts.Count > 0)
+            {
+                _lblUsDetailHeader.Text = "Chi tiết Siêu âm — " + string.Join(" • ", filterParts.ToArray());
+                if (_btnResetUsFilter != null) _btnResetUsFilter.Visible = true;
             }
             else
             {
-                _lblUsDetailHeader.Text = "Chi tiết dịch vụ Siêu âm theo tên HIS & bác sĩ duyệt";
+                _lblUsDetailHeader.Text = "Chi tiết dịch vụ Siêu âm theo tên HIS & bác sĩ duyệt (bấm ô giờ hoặc dòng loại ở trên để lọc)";
+                if (_btnResetUsFilter != null) _btnResetUsFilter.Visible = false;
             }
 
             var rows = q
@@ -3798,6 +4598,9 @@ namespace HisStats
                     g.Key.Dv,
                     g.Key.Doc,
                     Total = g.Sum(x => GetEffectiveCount(x, ptFilter)),
+                    B0to6 = g.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketDuty0To6).Sum(x => GetEffectiveCount(x, ptFilter)),
+                    B6to7 = g.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketAfter6To7).Sum(x => GetEffectiveCount(x, ptFilter)),
+                    BAfter7 = g.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketOfficeAfter7).Sum(x => GetEffectiveCount(x, ptFilter)),
                     Out = g.Sum(x => ptFilter == "Nội trú" ? 0 : x.LuotNgoaiTru),
                     In = g.Sum(x => ptFilter == "Ngoại trú" ? 0 : x.LuotNoiTru)
                 })
@@ -3807,20 +4610,162 @@ namespace HisStats
 
             for (int i = 0; i < rows.Count; i++)
             {
-                dt.Rows.Add(i + 1, rows[i].Loai, rows[i].Dv, rows[i].Doc, rows[i].Total, rows[i].Out, rows[i].In);
+                dt.Rows.Add(i + 1, rows[i].Loai, rows[i].Dv, rows[i].Doc,
+                    rows[i].Total, rows[i].B0to6, rows[i].B6to7, rows[i].BAfter7,
+                    rows[i].Out, rows[i].In);
             }
 
             _gridUsDetail.DataSource = dt;
             if (_gridUsDetail.Columns.Count > 0)
             {
-                _gridUsDetail.Columns["STT"].Width = 48;
-                _gridUsDetail.Columns["Loại Siêu âm"].Width = 175;
+                _gridUsDetail.Columns["STT"].Width = 42;
+                _gridUsDetail.Columns["Loại Siêu âm"].Width = 152;
                 _gridUsDetail.Columns["Tên dịch vụ (HIS)"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
-                _gridUsDetail.Columns["Bác sĩ duyệt"].Width = 180;
-                _gridUsDetail.Columns["Tổng ca"].Width = 76;
-                _gridUsDetail.Columns["Ngoại trú"].Width = 76;
-                _gridUsDetail.Columns["Nội trú"].Width = 76;
+                _gridUsDetail.Columns["Bác sĩ duyệt"].Width = 165;
+                _gridUsDetail.Columns["Tổng ca"].Width = 62;
+                _gridUsDetail.Columns["Trực (0-6h)"].Width = 74;
+                _gridUsDetail.Columns["NG (6-7h)"].Width = 66;
+                _gridUsDetail.Columns["HC (>7h)"].Width = 64;
+                _gridUsDetail.Columns["Ngoại trú"].Width = 68;
+                _gridUsDetail.Columns["Nội trú"].Width = 62;
+                for (int c = 4; c < _gridUsDetail.Columns.Count; c++)
+                {
+                    _gridUsDetail.Columns[c].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
+                }
             }
+        }
+
+        private static bool IsSingleMetricCardClean(Panel panel, Label titleLbl, Label valLbl, Label subLbl)
+        {
+            if (panel == null || titleLbl == null || valLbl == null || subLbl == null)
+                return false;
+            if (!valLbl.Visible || valLbl.Width <= 0 || valLbl.Height <= 0)
+                return false;
+            if (!panel.ClientRectangle.Contains(valLbl.Bounds))
+                return false;
+            if (titleLbl.Bounds.IntersectsWith(valLbl.Bounds))
+                return false;
+            if (subLbl.Bounds.IntersectsWith(valLbl.Bounds))
+                return false;
+            Size measured = TextRenderer.MeasureText(
+                valLbl.Text ?? "",
+                valLbl.Font,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            return valLbl.Width >= measured.Width;
+        }
+
+        internal bool VerifyAllMetricCardsVisibleNoOverlapForTest()
+        {
+            bool kpiOk =
+                IsSingleMetricCardClean(_kpiCard1, _kpiTotalTitle, _kpiTotalVal, _kpiTotalSub) &&
+                IsSingleMetricCardClean(_kpiCard2, _kpiDoctorsTitle, _kpiDoctorsVal, _kpiDoctorsSub) &&
+                IsSingleMetricCardClean(_kpiCard3, _kpiOutInTitle, _kpiOutInVal, _kpiOutInSub) &&
+                IsSingleMetricCardClean(_kpiCard4, _kpiUsTitle, _kpiUsVal, _kpiUsSub);
+            if (!kpiOk) return false;
+
+            if (_tabs != null && _tabs.SelectedIndex == 3)
+            {
+                bool usCardsOk =
+                    IsSingleMetricCardClean(_pnlUsCardAll, _lblUsCardAllTitle, _lblUsCardAllVal, _lblUsCardAllSub) &&
+                    IsSingleMetricCardClean(_pnlUsCard0To6, _lblUsCard0To6Title, _lblUsCard0To6Val, _lblUsCard0To6Sub) &&
+                    IsSingleMetricCardClean(_pnlUsCard6To7, _lblUsCard6To7Title, _lblUsCard6To7Val, _lblUsCard6To7Sub) &&
+                    IsSingleMetricCardClean(_pnlUsCardAfter7, _lblUsCardAfter7Title, _lblUsCardAfter7Val, _lblUsCardAfter7Sub);
+                if (!usCardsOk) return false;
+            }
+            return true;
+        }
+
+        internal bool VerifyUltrasoundSummaryAndCompactLayoutForTest(ParsedReportResult rep)
+        {
+            if (_tabs == null || _tabs.TabPages.Count < 8) return false;
+            if (_tabs.TabPages[3].Text != "Siêu âm") return false;
+
+            _currentReport = rep;
+            _selectedUsTypeDrilldown = "";
+            _selectedUsTimeBucketDrilldown = ShiftFilter.UsBucketAll;
+            PopulateFilterCombosFromReport();
+            ApplyFiltersAndRender();
+            Application.DoEvents();
+
+            // 1) All tabs fit without truncation AND are clickable via real WM_NCHITTEST + WM_LBUTTONDOWN
+            ModernTabControl mt = _tabs as ModernTabControl;
+            bool tabsNoTruncOk = (mt != null) && mt.VerifyAllTabsNoTruncationForTest();
+            bool tabsClickableOk = (mt != null) && mt.VerifyAllTabsClickableForTest();
+
+            // 2) Group dropdown eliminates duplicate "SIÊU ÂM" and filters cleanly
+            bool hasTongSa = _cboGroup.Items.Contains(OnlyUltrasoundToken);
+            bool hasSaTq = _cboGroup.Items.Contains(GeneralUltrasoundToken);
+            bool hasRawDupSa = false;
+            for (int i = 0; i < _cboGroup.Items.Count; i++)
+            {
+                if (string.Equals(Convert.ToString(_cboGroup.Items[i]), "SIÊU ÂM", StringComparison.OrdinalIgnoreCase))
+                    hasRawDupSa = true;
+            }
+            int idxSaTq = _cboGroup.Items.IndexOf(GeneralUltrasoundToken);
+            _cboGroup.SelectedIndex = idxSaTq;
+            int cntSaTq = _filteredRecords.Count;
+            int idxTongSa = _cboGroup.Items.IndexOf(OnlyUltrasoundToken);
+            _cboGroup.SelectedIndex = idxTongSa;
+            int cntTongSa = _filteredRecords.Count;
+            _cboGroup.SelectedIndex = 0;
+            bool groupFilterOk = hasTongSa && hasSaTq && !hasRawDupSa && cntSaTq == 4 && cntTongSa == 6;
+
+            // 3) Tab-aware KPI strip & visible/unobstructed card numbers across Tab 0, Tab 3, Tab 4
+            _tabs.SelectedIndex = 0;
+            Application.DoEvents();
+            bool kpiAllOk = (_kpiTotalTitle.Text == "TỔNG CA ĐÃ DUYỆT") &&
+                            (_kpiTotalVal.Text == "7") &&
+                            (_kpiTotalSub.Text.IndexOf("Chỉ định đã duyệt", StringComparison.Ordinal) >= 0) &&
+                            VerifyAllMetricCardsVisibleNoOverlapForTest();
+
+            _tabs.SelectedIndex = 3;
+            Application.DoEvents();
+            bool kpiUsOk = (_kpiTotalTitle.Text == "TỔNG SIÊU ÂM ĐÃ DUYỆT") &&
+                           (_kpiTotalVal.Text == "6") &&
+                           (_kpiUsVal.Text == "4 / 2") &&
+                           VerifyAllMetricCardsVisibleNoOverlapForTest();
+
+            _tabs.SelectedIndex = 4;
+            Application.DoEvents();
+            bool kpiXqOk = (_kpiTotalTitle.Text == "TỔNG X-QUANG ĐÃ DUYỆT") &&
+                           (_kpiTotalVal.Text == "1") &&
+                           (_kpiUsVal.Text == "1 / 0") &&
+                           VerifyAllMetricCardsVisibleNoOverlapForTest();
+
+            // 4) Switch back to Tab 3 ('Siêu âm') and verify summary cards + time-bucket drilldown
+            _tabs.SelectedIndex = 3;
+            Application.DoEvents();
+            bool totalsOk = (_lblUsCardAllVal.Text == "6") &&
+                            (_lblUsCard0To6Val.Text == "2") &&
+                            (_lblUsCard6To7Val.Text == "1") &&
+                            (_lblUsCardAfter7Val.Text == "3") &&
+                            _lblUsCardAllSub.Text.Contains("SA Tim: 2");
+
+            bool gridColsOk = _gridUsTypes != null &&
+                              _gridUsTypes.Columns.Contains("Trực (0h-6h)") &&
+                              _gridUsTypes.Columns.Contains("Ngoài giờ (6h-7h)") &&
+                              _gridUsTypes.Columns.Contains("Hành chính (sau 7h)");
+
+            // Drilldown by time bucket 0h-6h -> expect 2 rows (1 SA thường + 1 SA Tim)
+            SelectUsTimeBucketFilter(ShiftFilter.UsBucketDuty0To6);
+            int rows0to6 = _gridUsDetail.Rows.Count;
+            bool drill0to6Ok = (rows0to6 == 2) && _btnResetUsFilter.Visible;
+
+            // Reset back to All
+            SelectUsTimeBucketFilter(ShiftFilter.UsBucketAll);
+            bool drillResetOk = (_gridUsDetail.Rows.Count == 6) && !_btnResetUsFilter.Visible;
+
+            // Collapse/expand top bar check
+            int expandedH = _pnlTop.Height;
+            SetTopCardCollapsed(true);
+            int collapsedH = _pnlTop.Height;
+            SetTopCardCollapsed(false);
+            int restoredH = _pnlTop.Height;
+            bool collapseOk = (collapsedH < expandedH) && (restoredH == expandedH);
+
+            return tabsNoTruncOk && tabsClickableOk && groupFilterOk && kpiAllOk && kpiUsOk && kpiXqOk &&
+                   totalsOk && gridColsOk && drill0to6Ok && drillResetOk && collapseOk;
         }
 
         private void RenderXQuangTypesGrid(string ptFilter)
@@ -4243,8 +5188,12 @@ namespace HisStats
             List<CaseRecord> usRecs = _filteredRecords.Where(r => r.IsUltrasound).ToList();
             if (usRecs.Count > 0)
             {
+                int usTotalAll = usRecs.Sum(x => GetEffectiveCount(x, ptFilter));
+                int us06 = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketDuty0To6).Sum(x => GetEffectiveCount(x, ptFilter));
+                int us67 = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketAfter6To7).Sum(x => GetEffectiveCount(x, ptFilter));
+                int us7p = usRecs.Where(x => ShiftFilter.ClassifyUltrasoundDayTimeBucket(x.ThoiGianDuyet) == ShiftFilter.UsBucketOfficeAfter7).Sum(x => GetEffectiveCount(x, ptFilter));
                 sb.AppendLine();
-                sb.AppendLine("PHÂN LOẠI SIÊU ÂM (" + usRecs.Sum(x => GetEffectiveCount(x, ptFilter)) + " ca):");
+                sb.AppendLine(string.Format("SIÊU ÂM (GỒM CẢ TIM): {0} ca (Trực 0h-6h: {1} | Ngoài giờ 6h-7h: {2} | Hành chính sau 7h: {3}):", usTotalAll, us06, us67, us7p));
                 var usList = usRecs
                     .GroupBy(r => r.LoaiSieuAm)
                     .Select(g => new { Loai = g.Key, Total = g.Sum(x => GetEffectiveCount(x, ptFilter)) })
